@@ -4,14 +4,15 @@
  * Each run gets fresh globals, like a new `python file.py` process.
  */
 export const PYTHON_WORKER_SOURCE = String.raw`
-var py = null, current = 0;
+var py = null, current = 0, stdinLines = [];
 function post(m) { self.postMessage(m); }
 async function init(base) {
   importScripts(base + "pyodide.js");
   py = await self.loadPyodide({ indexURL: base });
   py.setStdout({ batched: function (t) { post({ type: "stdout", id: current, text: t }); } });
   py.setStderr({ batched: function (t) { post({ type: "stderr", id: current, text: t }); } });
-  py.setStdin({ stdin: function () { return undefined; } }); // no interactive input: input() raises EOFError
+  // Input comes from the Input tab, one line per input() call; once it runs out input() raises EOFError.
+  py.setStdin({ stdin: function () { return stdinLines.length ? stdinLines.shift() : undefined; } });
 }
 self.onmessage = async function (e) {
   var m = e.data;
@@ -22,6 +23,8 @@ self.onmessage = async function (e) {
   }
   if (m.type === "run") {
     current = m.id;
+    stdinLines = m.stdin ? String(m.stdin).replace(/\r\n/g, "\n").split("\n") : [];
+    if (stdinLines.length && stdinLines[stdinLines.length - 1] === "") stdinLines.pop();
     var g = null;
     try {
       g = py.globals.get("dict")();

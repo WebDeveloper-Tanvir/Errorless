@@ -103,7 +103,7 @@ export class PythonRunner {
     return this.ready
   }
 
-  async run(code: string, cb: PythonCallbacks = {}): Promise<PythonOutcome> {
+  async run(code: string, cb: PythonCallbacks = {}, stdin = ""): Promise<PythonOutcome> {
     if (this.active) return { ok: false, kind: "busy", message: "Python is already running. Stop it first.", ms: 0 }
     this.handlers = cb
     this.outChars = 0
@@ -132,7 +132,7 @@ export class PythonRunner {
         this.kill()
         settle({ ok: false, kind: "timeout", message: `Execution stopped after ${Math.round(this.runTimeoutMs / 1000)}s (possible infinite loop). Python cannot be interrupted in place, so the runtime was restarted.`, ms: 0 })
       }, this.runTimeoutMs)
-      this.frame?.contentWindow?.postMessage({ type: "run", id, nonce: this.nonce, code }, "*")
+      this.frame?.contentWindow?.postMessage({ type: "run", id, nonce: this.nonce, code, stdin }, "*")
     })
   }
 

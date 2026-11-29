@@ -288,6 +288,10 @@ export function IDEContainer() {
             running={rt.running}
             onCommand={rt.command}
             onClearProblems={rt.clearProblems}
+            onStop={rt.stop}
+            input={rt.input}
+            onInputChange={rt.setInput}
+            exec={rt.exec}
           />
         </div>
 

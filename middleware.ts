@@ -27,6 +27,7 @@ const isPublicRoute = createRouteMatcher([
   "/twitter-image(.*)",
   "/learn(.*)",
   "/ide-runtime(.*)",        // static Python/TypeScript runtimes, fetched by the sandboxed frame (no session)
+  "/api/ide/health",         // public execution-service health (no secrets)
   "/api/webhooks/(.*)",   // Clerk webhook must be public
 ])
 

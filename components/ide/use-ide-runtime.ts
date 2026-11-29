@@ -1,7 +1,9 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { cannotRunReason, detectLanguage } from "@/lib/ide/language"
+import { cannotRunReason, detectLanguage, LANGUAGES, remoteLanguage } from "@/lib/ide/language"
+import { collectProjectFiles, errorTitle, formatResult, streamExecute } from "@/lib/ide/exec/client"
+import type { HealthReport, LanguageStatus } from "@/lib/ide/exec/types"
 import { buildPreview, flattenProject, type ProjectFile, type TreeNode } from "@/lib/ide/project"
 import { parseBridgeMessage } from "@/lib/ide/preview-protocol"
 import { transpileTs } from "@/lib/ide/typescript"
@@ -14,6 +16,8 @@ const PAGE_TIMEOUT_MS = 15_000
 const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
 
 export interface PreviewState { html: string; key: number; label: string }
+export interface RunInput { stdin: string; args: string; compilerOptions: string; /** Manual language choice; empty = detect from the file extension. */ language: string }
+export type ExecAvailability = { state: "unknown" } | { state: "ready"; health: Omit<HealthReport, "warnings"> & { warnings: number }; languages: LanguageStatus[] } | { state: "off"; message: string }
 interface Waiter { nonce: string; errors: number; settle: (r: { errors: number; stopped?: boolean; timedOut?: boolean }) => void; timer: ReturnType<typeof setTimeout> }
 
 /**
@@ -36,6 +40,30 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
   const runToken = useRef(0)
   const pendingFile = useRef<{ file: string; lineOffset: number }>({ file: "", lineOffset: 0 })
   const abort = useRef<AbortController | null>(null)
+  const [input, setInput] = useState<RunInput>({ stdin: "", args: "", compilerOptions: "", language: "" })
+  const inputRef = useRef(input)
+  inputRef.current = input
+  const [exec, setExec] = useState<ExecAvailability>({ state: "unknown" })
+  const execCheckedAt = useRef(0)
+
+  /** Asks the server whether the execution service is really up (health check) and which languages it lists. */
+  const checkExec = useCallback(async (force = false): Promise<ExecAvailability> => {
+    if (!force && execCheckedAt.current && Date.now() - execCheckedAt.current < 30_000) return execRef.current
+    execCheckedAt.current = Date.now()
+    let next: ExecAvailability
+    try {
+      const r = await fetch("/api/ide/languages", { cache: "no-store" })
+      const j = await r.json().catch(() => null)
+      if (r.status === 401 || (r.status === 404 && !j)) next = { state: "off", message: "Sign in to run compiled languages." }
+      else if (j?.execution?.enabled) next = { state: "ready", health: j.execution, languages: j.languages ?? [] }
+      else next = { state: "off", message: j?.execution?.message ?? "The execution service is not available." }
+    } catch { next = { state: "off", message: "Could not reach the execution service." } }
+    execRef.current = next
+    setExec(next)
+    return next
+  }, [])
+  const execRef = useRef<ExecAvailability>({ state: "unknown" })
+  useEffect(() => { void checkExec(true) }, [checkExec])
 
   const add = useCallback((kind: EventKind, text: string) => {
     setEvents((p) => [...p.slice(-(MAX_EVENTS - 1)), { id: ++seq.current, kind, text, at: Date.now() }])
@@ -126,10 +154,12 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
     const alive = () => runToken.current === token
     lastRun.current = entry.id
     setProblems([])
-    const info = detectLanguage(entry.name)
-    add("command", `run ${entry.path}`)
+    const detected = detectLanguage(entry.name)
+    const override = inputRef.current.language ? remoteLanguage(inputRef.current.language) : undefined
+    const info = override ? { ...detected, runtime: "remote" as const, remote: override.key, label: override.label } : detected
+    add("command", `run ${entry.path}${override ? ` (as ${override.label})` : ""}`)
 
-    const reason = cannotRunReason(entry.name)
+    const reason = override ? "" : cannotRunReason(entry.name)
     if (reason) { add("error", reason); return }
     if (!entry.content.trim()) { add("error", `${entry.path} is empty. Nothing was executed.`); return }
 
@@ -191,7 +221,7 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
             onStart: () => add("system", "Executing Python..."),
             onStdout: (t) => add("stdout", t),
             onStderr: (t) => add("stderr", t),
-          })
+          }, inputRef.current.stdin)
           if (!alive()) return
           if (out.ok) finish(true, "Execution completed.", "", out.ms)
           else if (out.kind === "exception") {
@@ -204,26 +234,38 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
           break
         }
         case "remote": {
-          add("system", `Sending ${info.label} to the execution service...`)
-          abort.current = new AbortController()
-          const res = await fetch("/api/ide/execute", {
-            method: "POST", headers: { "content-type": "application/json" }, signal: abort.current.signal,
-            body: JSON.stringify({ language: info.remote, code: entry.content, filename: entry.name }),
-          }).catch((e) => (e instanceof Error && e.name === "AbortError" ? null : new Error("Network error: the request could not be sent.")))
-          if (!alive() || res === null) return
-          if (res instanceof Error) { finish(false, "", res.message); break }
-          const j = await res.json().catch(() => null)
-          if (!res.ok || !j?.run) {
-            const signedOut = res.status === 401 || (res.status === 404 && !j)
-            finish(false, "", j?.error ?? (signedOut ? `Sign in to run ${info.label}. It needs an account and a configured execution service.` : `The execution service returned ${res.status}.`))
+          const avail = await checkExec()
+          if (!alive()) return
+          if (avail.state !== "ready") {
+            add("error", `✗ Cannot run ${info.label}: ${avail.state === "off" ? avail.message : "the execution service status is unknown."}`)
+            if (avail.state === "off" && !/Sign in/.test(avail.message)) add("system", "Compiled languages need the Errorless execution service. See docs/IDE.md (Deployment) for how to enable it.")
             break
           }
-          if (j.compile?.stderr) j.compile.stderr.split("\n").filter(Boolean).forEach((l: string) => add(j.compile.code === 0 ? "warn" : "stderr", l))
-          if (j.compile && j.compile.code !== 0) { addProblem(entry.path, "Compilation failed", 0, 0, "compiler"); finish(false, "", "Compilation failed."); break }
-          if (j.run.stdout) j.run.stdout.replace(/\n$/, "").split("\n").forEach((l: string) => add("stdout", l))
-          if (j.run.stderr) j.run.stderr.replace(/\n$/, "").split("\n").forEach((l: string) => add("stderr", l))
-          if (j.run.code === 0) finish(true, "Execution completed.", "")
-          else { addProblem(entry.path, `Exited with ${j.run.signal ?? "code " + j.run.code}`, 0, 0, "runtime"); finish(false, "", `Program exited with ${j.run.signal ?? "code " + j.run.code}.`) }
+          const listed = avail.languages.find((l) => l.key === info.remote)
+          if (!listed?.available) { add("error", `✗ ${info.label} is not installed on this execution service.`); break }
+          const { files: sent, entry: sentEntry, skipped } = collectProjectFiles(files.map((f) => ({ path: f.path, content: f.content })), entry.path)
+          skipped.forEach((p) => add("warn", `Not sent (too large, too many files, or unsupported name): ${p}`))
+          const inp = inputRef.current
+          abort.current = new AbortController()
+          const t0 = performance.now()
+          const outcome = await streamExecute(
+            { language: info.remote!, entry: sentEntry, files: sent, stdin: inp.stdin || undefined, args: inp.args.trim() || undefined, compilerOptions: inp.compilerOptions.trim() || undefined },
+            { signal: abort.current.signal, onStatus: (st) => { if (alive()) add("system", st === "queued" ? "> Submitted to the execution service..." : "> Running in the sandbox...") } },
+          )
+          if (!alive()) return
+          if (!outcome.ok) {
+            if (outcome.error.code === "cancelled") break
+            add("error", `✗ ${errorTitle(outcome.error)}`)
+            add("stderr", outcome.error.message)
+            if (outcome.error.retryable) add("system", "This is usually temporary. Try again.")
+            if (outcome.error.code === "unconfigured" || outcome.error.code === "unavailable") void checkExec(true)
+            break
+          }
+          const r = outcome.result
+          formatResult(r, entry.name).forEach((l) => add(l.kind, l.text))
+          if (r.outcome === "compile_error") addProblem(entry.path, "Compilation failed", 0, 0, "compiler")
+          else if (r.outcome !== "success") addProblem(entry.path, r.message ?? `Program ended: ${r.status.description}`, 0, 0, "runtime")
+          add("system", `Round trip: ${Math.round(performance.now() - t0)} ms`)
           break
         }
       }
@@ -232,7 +274,7 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
     } finally {
       if (alive()) setRunning(false)
     }
-  }, [getTree, running, stop, add, addProblem, renderPreview, finish])
+  }, [getTree, running, stop, add, addProblem, renderPreview, finish, checkExec])
 
   const refresh = useCallback(() => { if (lastRun.current) void run({ id: lastRun.current }) }, [run])
 
@@ -249,8 +291,20 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
       return
     }
     add("command", cmd)
+    if (name === "languages") {
+      void checkExec(true).then((a) => {
+        const browser = LANGUAGES.filter((l) => l.provider === "browser").map((l) => l.label)
+        add("stdout", `In your browser: ${browser.join(", ")}`)
+        if (a.state !== "ready") { add("warn", `Execution service: not available (${a.state === "off" ? a.message : "unknown"}).`); return }
+        const ok = a.languages.filter((l) => l.provider === "judge0" && l.available)
+        const no = a.languages.filter((l) => l.provider === "judge0" && !l.available)
+        add("stdout", `On the execution service (${ok.length}): ${ok.map((l) => l.label).join(", ") || "none"}`)
+        if (no.length) add("warn", `Not installed on this service: ${no.map((l) => l.label).join(", ")}`)
+      })
+      return
+    }
     if (name === "help") {
-      ;["Commands:", "  run <file>   run a file (HTML, CSS, JS, TS, Python; C/C++/Java with a compiler service)", "  run          run the active file", "  clear        clear the terminal", "  help         show this message", "This is not a shell: npm, git, pip and other system commands are not available here."].forEach((l) => add("stdout", l))
+      ;["Commands:", "  run <file>   run a file (HTML, CSS, JS, TS, Python in your browser; C, C++, Java, Go, Rust and more on the execution service)", "  run          run the active file", "  languages    list languages available right now", "  clear        clear the terminal", "  help         show this message", "Program input, arguments and compiler options are set in the Input tab.", "This is not a shell: npm, git, pip and other system commands are not available here."].forEach((l) => add("stdout", l))
       return
     }
     add("error", `'${name}' is not supported. This terminal is not a shell and cannot run system commands. Type help.`)
@@ -258,5 +312,5 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
 
   const setActive = useCallback((id: string | null) => { if (id) lastRun.current = id }, [])
 
-  return { events, problems, running, preview, previewOpen, setPreviewOpen, iframeRef, run, stop, refresh, command, setActive, log: add, clearProblems: () => setProblems([]) }
+  return { events, problems, running, preview, previewOpen, setPreviewOpen, iframeRef, run, stop, refresh, command, setActive, log: add, clearProblems: () => setProblems([]), input, setInput, exec, refreshExec: () => checkExec(true) }
 }
