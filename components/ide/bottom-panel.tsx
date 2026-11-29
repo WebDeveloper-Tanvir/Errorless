@@ -2,12 +2,14 @@
 
 import React, { useState, useRef, useEffect } from "react"
 import {
-  Trash2, Copy, AlertCircle, AlertTriangle, Terminal as TerminalIcon, Bug, MonitorDot, ChevronDown, ChevronUp,
+  Trash2, Copy, Keyboard, Square, AlertCircle, AlertTriangle, Terminal as TerminalIcon, Bug, MonitorDot, ChevronDown, ChevronUp,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { terminalText, type EventKind, type RunProblem, type RuntimeEvent } from "@/lib/ide/events"
 
-export type PanelTab = "problems" | "output" | "debug" | "terminal"
+import type { ExecAvailability, RunInput } from "./use-ide-runtime"
+
+export type PanelTab = "problems" | "output" | "debug" | "terminal" | "input"
 
 interface BottomPanelProps {
   events: RuntimeEvent[]
@@ -15,6 +17,10 @@ interface BottomPanelProps {
   running: boolean
   onCommand: (cmd: string, clearTerminal: () => void) => void
   onClearProblems: () => void
+  onStop?: () => void
+  input?: RunInput
+  onInputChange?: (i: RunInput) => void
+  exec?: ExecAvailability
 }
 
 const COLORS: Record<EventKind, string> = {
@@ -32,18 +38,19 @@ const TABS: { id: PanelTab; label: string; icon: React.ReactNode }[] = [
   { id: "output", label: "Output", icon: <MonitorDot size={13} /> },
   { id: "debug", label: "Debug Console", icon: <Bug size={13} /> },
   { id: "terminal", label: "Terminal", icon: <TerminalIcon size={13} /> },
+  { id: "input", label: "Input", icon: <Keyboard size={13} /> },
 ]
 
 const clock = (t: number) => new Date(t).toLocaleTimeString("en-US", { hour12: false })
 
 /** Bottom dock. It only DISPLAYS the run log owned by useIdeRuntime; it executes nothing itself. */
-export function BottomPanel({ events, problems, running, onCommand, onClearProblems }: BottomPanelProps) {
+export function BottomPanel({ events, problems, running, onCommand, onClearProblems, onStop, input, onInputChange, exec }: BottomPanelProps) {
   const [activeTab, setActiveTab] = useState<PanelTab>("terminal")
   const [collapsed, setCollapsed] = useState(false)
   const [height, setHeight] = useState(220)
   const [termInput, setTermInput] = useState("")
   // "Clear" hides everything up to the newest event of that tab; the log itself is shared.
-  const [clearedUpTo, setClearedUpTo] = useState<Record<PanelTab, number>>({ problems: 0, output: 0, debug: 0, terminal: 0 })
+  const [clearedUpTo, setClearedUpTo] = useState<Record<PanelTab, number>>({ problems: 0, output: 0, debug: 0, terminal: 0, input: 0 })
   const scroller = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
   const dragStartY = useRef(0)
@@ -65,7 +72,7 @@ export function BottomPanel({ events, problems, running, onCommand, onClearProbl
   const errorCount = problems.filter((p) => p.severity === "error").length
   const warnCount = problems.filter((p) => p.severity === "warning").length
 
-  const lines = activeTab === "problems" ? [] : visible(activeTab)
+  const lines = activeTab === "problems" || activeTab === "input" ? [] : visible(activeTab)
   const lineText = (e: RuntimeEvent) => (activeTab === "debug" ? `[${clock(e.at)}] ${e.kind.padEnd(7)} ${e.text}` : terminalText(e))
 
   return (
@@ -97,6 +104,9 @@ export function BottomPanel({ events, problems, running, onCommand, onClearProbl
         </div>
         <div className="flex items-center gap-1 ml-2 shrink-0">
           {running && <span className="text-[10px] text-[#00CFFF] animate-pulse mr-1">Running…</span>}
+          {running && onStop && (
+            <Button size="sm" variant="ghost" className="h-6 px-1.5 gap-1 text-[10px] text-red-400" title="Stop" aria-label="Stop execution" onClick={onStop}><Square size={10} />Stop</Button>
+          )}
           <Button size="sm" variant="ghost" className="h-6 w-6 p-0" title="Clear" aria-label="Clear" onClick={() => clearTab(activeTab)}><Trash2 size={12} /></Button>
           <Button size="sm" variant="ghost" className="h-6 w-6 p-0" title="Copy" aria-label="Copy"
             onClick={() => { const t = activeTab === "problems" ? problems.map((p) => `${p.file}:${p.line} ${p.message}`).join("\n") : lines.map(lineText).join("\n"); if (t) void navigator.clipboard.writeText(t) }}>
@@ -139,7 +149,42 @@ export function BottomPanel({ events, problems, running, onCommand, onClearProbl
             </div>
           )}
 
-          {activeTab !== "problems" && (
+          {activeTab === "input" && input && onInputChange && (
+            <div className="h-full overflow-y-auto p-3 text-xs grid gap-3 md:grid-cols-2" data-testid="input-panel">
+              <label className="grid gap-1">
+                <span className="text-[rgba(200,225,255,0.6)]">Standard input (stdin) — sent to the program when it runs</span>
+                <textarea value={input.stdin} maxLength={64000} onChange={(e) => onInputChange({ ...input, stdin: e.target.value })} aria-label="Standard input" rows={5}
+                  placeholder={"One value per line, e.g.\n5\n10"} className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded p-2 font-mono text-gray-200 outline-none resize-y" />
+              </label>
+              <div className="grid gap-3 content-start">
+                <label className="grid gap-1">
+                  <span className="text-[rgba(200,225,255,0.6)]">Command-line arguments</span>
+                  <input value={input.args} maxLength={512} onChange={(e) => onInputChange({ ...input, args: e.target.value })} aria-label="Command-line arguments" placeholder="arg1 arg2"
+                    className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded px-2 py-1.5 font-mono text-gray-200 outline-none" />
+                </label>
+                <label className="grid gap-1">
+                  <span className="text-[rgba(200,225,255,0.6)]">Compiler options (compiled languages)</span>
+                  <input value={input.compilerOptions} maxLength={256} onChange={(e) => onInputChange({ ...input, compilerOptions: e.target.value })} aria-label="Compiler options" placeholder="-O2 -std=c++17"
+                    className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded px-2 py-1.5 font-mono text-gray-200 outline-none" />
+                </label>
+                <label className="grid gap-1">
+                  <span className="text-[rgba(200,225,255,0.6)]">Language</span>
+                  <select value={input.language} onChange={(e) => onInputChange({ ...input, language: e.target.value })} aria-label="Language override"
+                    className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded px-2 py-1.5 text-gray-200 outline-none">
+                    <option value="">Auto-detect from file extension</option>
+                    {exec?.state === "ready" && exec.languages.filter((l) => l.provider === "judge0").map((l) => (
+                      <option key={l.key} value={l.key} disabled={!l.available}>{l.label}{l.available ? "" : " (not installed)"}</option>
+                    ))}
+                  </select>
+                </label>
+                <p className="text-[rgba(200,225,255,0.45)]">
+                  {exec?.state === "ready" ? "Compiled languages run on the Errorless execution service." : exec?.state === "off" ? `Execution service unavailable: ${exec.message}` : "Checking the execution service…"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {activeTab !== "problems" && activeTab !== "input" && (
             <div className="h-full flex flex-col">
               <div ref={scroller} data-testid="log" className="flex-1 overflow-y-auto p-3 font-mono text-xs" style={{ fontFamily: "'JetBrains Mono', ui-monospace, monospace" }} aria-live="polite">
                 {lines.length === 0 && (

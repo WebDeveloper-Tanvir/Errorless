@@ -20,7 +20,7 @@ test("language: each supported extension maps to its own runtime", () => {
   assert.equal(rt("main.c"), "remote")
   assert.equal(rt("main.cpp"), "remote")
   assert.equal(rt("Main.java"), "remote")
-  assert.equal(detectLanguage("main.cpp").remote, "c++")
+  assert.equal(detectLanguage("main.cpp").remote, "cpp")
 })
 
 test("language: unknown or non-runnable files say so instead of running", () => {
@@ -28,7 +28,8 @@ test("language: unknown or non-runnable files say so instead of running", () => 
   assert.equal(detectLanguage("archive.xyz").runtime, "unsupported")
   assert.equal(detectLanguage("notes.md").runtime, "none")
   assert.ok(cannotRunReason("notes.md").includes("nothing to execute"))
-  assert.ok(cannotRunReason("main.go").includes("no runtime"))
+  assert.ok(cannotRunReason("main.xyz").includes("no runtime"))
+  assert.equal(cannotRunReason("main.go"), "", "Go runs on the execution service")
   assert.ok(cannotRunReason("App.jsx").includes("JSX"))
   assert.equal(cannotRunReason("app.py"), "")
   assert.equal(cannotRunReason("index.html"), "")
@@ -189,50 +190,6 @@ test("python: the sandbox frame is locked down", () => {
   assert.ok(html.includes('"https://app.test"') && !html.includes('postMessage(m,"*")'))
   const src = readFileSync(new URL("../lib/ide/python-runner.ts", import.meta.url), "utf8")
   assert.ok(src.includes('"sandbox", "allow-scripts"') && !src.includes("allow-same-origin"))
-})
-
-// ── remote execution ────────────────────────────────────────────────────────
-import { runRemote, validateExecRequest } from "../lib/ide/remote-exec.ts"
-
-test("remote: requests are validated", () => {
-  assert.equal(validateExecRequest(null).ok, false)
-  assert.equal(validateExecRequest({ language: "bash", code: "ls" }).ok, false)
-  assert.equal(validateExecRequest({ language: "c", code: "  " }).ok, false)
-  assert.equal(validateExecRequest({ language: "c", code: "x".repeat(100_001) }).ok, false)
-  assert.equal(validateExecRequest({ language: "java", code: "class Main{}" }).ok, true)
-})
-
-test("remote: not configured gives a clear 501 and makes no request", async () => {
-  let called = false
-  const r = await runRemote({ language: "c", code: "int main(){}" }, {}, (async () => { called = true; return new Response("{}") }) as typeof fetch)
-  assert.equal(r.ok, false)
-  assert.equal((r as { status: number }).status, 501)
-  assert.match((r as { error: string }).error, /EXEC_SERVICE_URL/)
-  assert.equal(called, false)
-})
-
-test("remote: talks Piston and returns compile + run output", async () => {
-  let seen: { url: string; body: any; auth: string | null } | null = null
-  const fake = (async (url: string, init: RequestInit) => {
-    seen = { url, body: JSON.parse(String(init.body)), auth: new Headers(init.headers).get("authorization") }
-    return new Response(JSON.stringify({ compile: { stdout: "", stderr: "", code: 0 }, run: { stdout: "Hello\n", stderr: "", code: 0, signal: null } }))
-  }) as unknown as typeof fetch
-  const r = await runRemote({ language: "c++", code: "int main(){}" }, { url: "http://exec.test/", key: "k" }, fake)
-  assert.ok(r.ok && r.run.stdout === "Hello\n" && r.compile?.code === 0)
-  assert.equal(seen!.url, "http://exec.test/api/v2/execute")
-  assert.equal(seen!.body.language, "c++")
-  assert.equal(seen!.body.files[0].name, "main.cpp")
-  assert.equal(seen!.auth, "k")
-})
-
-test("remote: upstream failures become honest errors, not success", async () => {
-  const bad = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch
-  assert.equal((await runRemote({ language: "c", code: "x" }, { url: "http://x" }, bad)).ok, false)
-  const down = (async () => { throw new Error("ECONNREFUSED") }) as unknown as typeof fetch
-  const r = await runRemote({ language: "c", code: "x" }, { url: "http://x" }, down)
-  assert.ok(!r.ok && r.status === 502)
-  const junk = (async () => new Response("{}")) as unknown as typeof fetch
-  assert.equal((await runRemote({ language: "c", code: "x" }, { url: "http://x" }, junk)).ok, false)
 })
 
 // ── preview protocol ────────────────────────────────────────────────────────

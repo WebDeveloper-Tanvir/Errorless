@@ -1,0 +1,7 @@
+# Automatic HTTPS. Judge0 enforces the X-Auth-Token itself (AUTHN_TOKEN in judge0.conf); Caddy adds TLS and a body cap.
+{$EXEC_DOMAIN} {
+	request_body {
+		max_size 2MB
+	}
+	reverse_proxy server:2358
+}

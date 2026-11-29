@@ -25,7 +25,7 @@ try{
 window.addEventListener("message",function(e){
   if(e.source!==parent)return;var d=e.data;
   if(!d||d.nonce!==N||d.type!=="run"||!W)return;
-  W.postMessage({type:"run",id:d.id,code:String(d.code)});
+  W.postMessage({type:"run",id:d.id,code:String(d.code),stdin:typeof d.stdin==="string"?d.stdin:""});
 });`
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"></head><body><script>${script.replace(/<\/script/gi, "<\\/script")}</script></body></html>`
 }

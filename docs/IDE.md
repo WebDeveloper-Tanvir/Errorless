@@ -10,15 +10,15 @@ How code runs, how the assistant works, what you must configure, and what is *no
 | `.css` | Same preview | Shown inside the project's HTML page; if none exists you are told. |
 | `.js` `.mjs` `.cjs` | Sandboxed preview iframe | `console.*` and runtime errors are captured. DOM is available. |
 | `.ts` `.mts` | Transpiled in the browser, then as JS | **Syntax-only**: no type checking. Syntax errors stop the run. |
-| `.py` | Pyodide (WebAssembly) in a Web Worker inside a sandboxed iframe | Standard library only by default; no `input()` (raises `EOFError`). |
-| `.c` `.cpp` `.java` | An external execution service | Needs `EXEC_SERVICE_URL`; otherwise a clear "not configured" error. |
+| `.py` | Pyodide (WebAssembly) in a Web Worker inside a sandboxed iframe | Standard library only by default; `input()` reads the Input tab, then raises `EOFError`. |
+| C, C++, Java, C#, PHP, Go, Rust, Ruby, Kotlin, Swift, Dart, R, Perl, Bash, Assembly, SQL, Lua, Scala, Haskell, Objective-C, Fortran, Pascal, COBOL, Clojure, Elixir, Erlang, F#, Visual Basic | Errorless execution service (Judge0), see below | Needs `EXEC_SERVICE_URL`; each language is enabled only if the live service lists it. |
 | everything else | not runnable | The terminal says so; nothing is reported as success. |
 
 A run only prints `✓ Execution completed.` when code actually executed and finished without error.
 
 ## Terminal
 
-`help`, `clear`, `run <file>`, `run` (re-runs the active file). It is **not a shell**: `npm`, `git`, `pip` etc. are refused with an explanation.
+`help`, `clear`, `languages`, `run <file>`, `run` (re-runs the active file). The Input tab holds stdin, command-line arguments, compiler options and a manual language override; Stop cancels a run. It is **not a shell**: `npm`, `git`, `pip` etc. are refused with an explanation.
 
 ## Security model
 
@@ -27,7 +27,7 @@ A run only prints `✓ Execution completed.` when code actually executed and fin
 - Messages from frames are validated (source, per-run nonce, type, size caps) and treated as text; nothing is evaluated in the parent.
 - The preview CSP and the Python frame CSP are injected into each document. Python can only fetch its own runtime files.
 - Stop / timeout destroys the Python iframe (the only dependable way to interrupt WebAssembly). Browser JS in the preview is stopped by clearing the preview.
-- C/C++/Java: server route requires sign-in, validates input, rate-limits (20 runs/min/user), and forwards to a **separate** Piston-compatible service. Run that service isolated (containers, no network, resource limits).
+- Server languages: `/api/ide/execute` requires sign-in, validates every field (paths, sizes, flag characters), rate-limits (20 runs/min/user) and caps concurrency (per user and global), then submits to a **separate** Judge0 service. The service URL and key come only from server env; the browser never sees them and users cannot supply a URL. Every submission sets `enable_network:false` and explicit CPU, wall, memory and file limits. Nothing executes in the Next.js process.
 
 ## Setup and deployment
 
@@ -37,11 +37,22 @@ A run only prints `✓ Execution completed.` when code actually executed and fin
 
 | Variable | Purpose | Required |
 |---|---|---|
-| `EXEC_SERVICE_URL` | Base URL of a Piston-compatible service (`POST /api/v2/execute`) | Only for C/C++/Java |
-| `EXEC_SERVICE_KEY` | Sent as the `Authorization` header to that service | Optional |
+| `EXEC_SERVICE_URL` | Base URL of the Judge0 service (https in production) | For compiled/server languages |
+| `EXEC_SERVICE_KEY` | Auth token for that service (sent as `EXEC_SERVICE_AUTH_HEADER`, default `X-Auth-Token`; RapidAPI key when `EXEC_SERVICE_FLAVOR=rapidapi`) | Yes if the service requires auth |
+| `EXEC_SERVICE_FLAVOR`, `EXEC_SERVICE_AUTH_HEADER`, `EXEC_MAX_CONCURRENT`, `EXEC_MAX_PER_USER`, `EXEC_ALLOW_INSECURE` | See `deploy/judge0/README.md` | Optional |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_API_BASE` | Cloud AI provider (server-side only) | Only for Cloud AI |
 | `IDE_AI_DAILY_LIMIT` | Cloud AI requests per user per day (default 100) | Optional |
 | `NEXT_PUBLIC_PYODIDE_BASE_URL` | Alternate Pyodide location | Optional |
+
+## Execution service (Judge0)
+
+Deploy and operate it with `deploy/judge0/` (docker-compose, hardened `judge0.conf`, TLS proxy, README). Endpoints in this app:
+
+- `POST /api/ide/execute` (signed in): `{language, entry, files:[{path,content}], stdin?, args?, compilerOptions?}`, answered as an SSE stream (`status` queued/running, then `result` or `error`). Typed results carry outcome (`success`, `compile_error`, `runtime_error`, `timeout`, `memory_limit`, `output_limit`), stdout, stderr, compiler output, exit code/signal, time, memory and notes. Errors carry a code (`unconfigured`, `unavailable`, `unauthorized`, `queue_timeout`, `busy`, `rate_limited`, ...).
+- `GET /api/ide/health` (public, cached 15 s): 200 with `enabled:true` only when the service really answered. 503 otherwise, including `unconfigured`.
+- `GET /api/ide/languages` (signed in): per-language availability read live from the provider (language ids are never hardcoded; the newest matching version is chosen).
+
+Multi-file projects: the entry goes as `source_code`, other files as Judge0 `additional_files` (a ZIP unpacked next to the program), and other sources of C/C++/Java/Go are added to the compile command. Files are never concatenated. Java must use class `Main`.
 
 ## AI assistant
 
@@ -61,8 +72,12 @@ Conversation history is **off by default**. If enabled it is saved in this brows
 ## Known limitations
 
 - TypeScript is not type-checked.
-- Python: no stdin; extra packages need network access to Pyodide's package index, which the sandbox CSP blocks, so only the standard library is supported out of the box.
+- Python: stdin comes from the Input tab (not interactive); extra packages need network access to Pyodide's package index, which the sandbox CSP blocks, so only the standard library is supported out of the box.
 - Infinite loops: Python is hard-stopped after 20 s or on Stop. Browser JS stops on Stop; a loop in the preview is isolated from the app in Chrome (verified), but other browsers may share a thread with the page.
 - The in-memory file system does not persist across reloads (pre-existing).
 - Local AI quality depends on the small model chosen; always review suggestions.
-- WebLLM generation and a real Piston service could not be exercised in the build sandbox (no GPU/network); they are covered by interface tests with fakes, and the Python/JS/HTML/CSS/TS runtimes and the chat UI were exercised in real Chrome.
+- Judge0 itself needs a privileged-Docker host (or a hosted Judge0) that Errorless must provide; this repo does not provision it. Until `/api/ide/health` reports `enabled:true`, compiled languages are refused with an explanation.
+- Judge0 reports compile and run as one finished result, so the terminal prints the compile and run phases from that result rather than live. Stop cancels the wait and deletes the submission; the sandbox job itself ends at its wall limit.
+- Limits (rate, concurrency, health cache) are per Next.js instance.
+- The execution path was tested against a protocol-faithful fake Judge0 (no Docker or network in the build sandbox), not a real compiler. Do a hello-world run per language after deploying.
+- WebLLM generation could not be exercised in the build sandbox (no GPU/network); it is covered by interface tests with fakes, and the Python/JS/HTML/CSS/TS runtimes and the chat UI were exercised in real Chrome.
