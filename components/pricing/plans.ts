@@ -1,9 +1,7 @@
 /**
- * Plans offered today. Prices and feature flags mirror the checkout in
- * app/devmode/page.tsx (UPI QR checkout). Keep the two in sync when plans change.
- *
- * NOTE: the billing period is intentionally not stated until the product owner
- * decides whether a payment is one-off or recurring (plans currently never expire).
+ * Plans shown on the pricing page. Display only: the amount actually charged is decided on the server
+ * (lib/billing/plans.ts). Each purchase buys 30 days through Razorpay Checkout; nothing renews automatically.
+ * Keep prices here in sync with lib/billing/plans.ts and app/devmode/page.tsx.
  */
 export interface Plan {
   id: "free" | "basic" | "premium"
@@ -35,7 +33,7 @@ export const PLANS: Plan[] = [
     id: "basic",
     name: "Basic",
     price: "$2.5",
-    priceNote: "₹209 · pay with UPI",
+    priceNote: "₹209 for 30 days",
     description: "Generate and analyze code. Memory resets every 24 hours.",
     features: [
       { text: "Code generation", included: true },
@@ -44,13 +42,13 @@ export const PLANS: Plan[] = [
       { text: "Code optimization", included: false },
       { text: "Permanent memory", included: false },
     ],
-    cta: { label: "Get Basic", href: "/devmode" },
+    cta: { label: "Continue to Payment", href: "/devmode" },
   },
   {
     id: "premium",
     name: "Premium",
     price: "$5",
-    priceNote: "₹419 · pay with UPI",
+    priceNote: "₹419 for 30 days",
     description: "Full access: generate, analyze, optimize, with permanent memory.",
     features: [
       { text: "Code generation", included: true },
@@ -59,7 +57,7 @@ export const PLANS: Plan[] = [
       { text: "Permanent memory saved", included: true },
       { text: "Priority AI processing", included: true },
     ],
-    cta: { label: "Get Premium", href: "/devmode" },
+    cta: { label: "Continue to Payment", href: "/devmode" },
     highlighted: true,
   },
 ]

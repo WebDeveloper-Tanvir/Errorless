@@ -32,7 +32,7 @@ export default function PricingPage() {
               <PricingCards />
             </div>
             <p className="mx-auto mt-8 max-w-2xl text-center text-xs text-muted-foreground">
-              Dev Mode plans are paid in INR with any UPI app by scanning a QR code on the Dev Mode page. Access starts once your payment is verified. USD amounts are approximate.
+              Dev Mode plans are paid in INR through Razorpay Checkout (UPI, cards, netbanking and wallets where available). Each payment buys 30 days of access, which starts once Razorpay confirms the payment; nothing renews automatically. USD amounts are approximate.
             </p>
           </div>
         </section>

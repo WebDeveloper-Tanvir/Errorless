@@ -3,6 +3,7 @@ import { Check, Minus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { PLANS } from "@/components/pricing/plans"
+import { CheckoutButton } from "@/components/billing/checkout"
 
 export function PricingCards() {
   return (
@@ -43,9 +44,13 @@ export function PricingCards() {
             ))}
           </ul>
 
-          <Button asChild variant={plan.highlighted ? "default" : "outline"} className="mt-8 w-full">
-            <Link href={plan.cta.href}>{plan.cta.label}</Link>
-          </Button>
+          {plan.id === "free" ? (
+            <Button asChild variant="outline" className="mt-8 w-full">
+              <Link href={plan.cta.href}>{plan.cta.label}</Link>
+            </Button>
+          ) : (
+            <CheckoutButton plan={plan.id} label={plan.cta.label} variant={plan.highlighted ? "default" : "outline"} className="mt-8 w-full" />
+          )}
         </article>
       ))}
     </div>

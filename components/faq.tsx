@@ -24,7 +24,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: "How do I pay?",
-    a: "Open Dev Mode, choose a plan and scan the UPI QR code with any UPI app. Then enter the 12-digit transaction ID from your receipt. Your plan is activated once the payment is verified. Prices are in INR; the USD amounts shown are approximate.",
+    a: "Open Dev Mode or the pricing page, choose a plan and press Continue to Payment. Razorpay's secure checkout offers UPI, cards, netbanking and wallets. Your plan activates automatically once Razorpay confirms the payment, and lasts 30 days. Prices are in INR; the USD amounts shown are approximate.",
   },
 ] as const
 
