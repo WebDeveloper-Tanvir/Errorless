@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react"
 import Link from "next/link"
 import { useUser } from "@clerk/nextjs"
-import { UpiPayment } from "@/components/upi-payment"
+import { CheckoutButton } from "@/components/billing/checkout"
 import { DebugWorkspace } from "@/components/debug/debug-workspace"
 import { AlertTriangle, BarChart3, Brain, Check, Copy, Crown, Download, FileCode2, Gauge, Lightbulb, Loader2, Lock, Minus, RefreshCw, ScanSearch, ShieldCheck, Sparkles, Upload, X, Zap } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
@@ -106,9 +106,8 @@ function Busy({ text }: { text: string }) {
 
 export default function DevModePage() {
   const { user, isLoaded } = useUser()
-  // The plan lives on the server (Clerk metadata, set when an admin approves a payment).
+  // The plan lives on the server (Clerk metadata, written only after Razorpay confirms a captured payment).
   const [plan, setPlan] = useState<Plan>("none")
-  const [request, setRequest] = useState<{ plan: "basic" | "premium"; status: "pending" | "rejected" } | null>(null)
   const [statusLoaded, setStatusLoaded] = useState(false)
   const planRef = useRef<Plan>("none")
   // Free accounts with invite credits can use the Debug tab. Sticky for the visit so the page
@@ -116,7 +115,6 @@ export default function DevModePage() {
   const [credits, setCredits] = useState(0)
   const [creditMode, setCreditMode] = useState(false)
   const [upgrading, setUpgrading] = useState(false)
-  const [selected, setSelected] = useState<"basic" | "premium" | null>(null)
   const [toastMsg, setToastMsg] = useState("")
 
   const [tab, setTab] = useState<Tab>("debug")
@@ -152,7 +150,7 @@ export default function DevModePage() {
 
   const refreshStatus = useCallback(async () => {
     try {
-      const r = await fetch("/api/devmode/payment/status")
+      const r = await fetch("/api/billing/summary", { cache: "no-store" })
       if (r.ok) {
         const d = await r.json()
         if (planRef.current === "none" && d.plan !== "none") {
@@ -162,8 +160,7 @@ export default function DevModePage() {
         setPlan(d.plan)
         setCredits(typeof d.credits === "number" ? d.credits : 0)
         if (d.plan === "none" && d.credits > 0) setCreditMode(true)
-        setRequest(d.request)
-        if (d.plan !== "none") { setUpgrading(false); setSelected(null) }
+        if (d.plan !== "none") setUpgrading(false)
       }
     } catch { /* offline: keep current state */ }
     setStatusLoaded(true)
@@ -246,7 +243,7 @@ export default function DevModePage() {
 
   const isPremium = plan === "premium"
   const paywall = (plan === "none" && !creditMode) || upgrading
-  const upgrade = () => { setSelected(null); setUpgrading(true) }
+  const upgrade = () => setUpgrading(true)
 
   const toast = toastMsg ? (
     <div role="status" className="fixed bottom-6 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-xl border border-brand/30 bg-popover px-4 py-3 text-sm shadow-glow">
@@ -265,8 +262,6 @@ export default function DevModePage() {
   )
 
   if (paywall) {
-    const pending = request?.status === "pending"
-    const rejected = request?.status === "rejected"
     const offered = (["basic", "premium"] as const).filter((pid) => !(plan === "basic" && pid === "basic"))
     return (
       <div className="min-h-screen bg-background">
@@ -281,72 +276,43 @@ export default function DevModePage() {
                 {plan === "basic" ? <>Upgrade to <span className="brand-gradient">Premium</span></> : <>Unlock <span className="brand-gradient">Dev Mode</span></>}
               </h1>
               <p className="mt-4 text-lg text-muted-foreground">
-                Generate, analyze and optimize code with AI. Pay with any UPI app.
+                Generate, analyze and optimize code with AI. Pay securely with UPI, cards, netbanking or wallets through Razorpay.
               </p>
             </div>
 
-            {pending ? (
-              <div role="status" className="mx-auto mt-12 max-w-xl rounded-2xl border border-brand/30 bg-card p-8 text-center shadow-card">
-                <Loader2 className="mx-auto size-6 animate-spin text-brand" aria-hidden />
-                <h2 className="mt-4 text-lg font-semibold">Payment awaiting verification</h2>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  We received your {request?.plan === "premium" ? "Premium" : "Basic"} payment details. Access starts as soon as the payment is verified.
-                </p>
-                <Button className="mt-6" variant="outline" onClick={refreshStatus}>Check status</Button>
-              </div>
-            ) : selected ? (
-              <div className="mt-12">
-                <UpiPayment
-                  plan={selected}
-                  planName={PLANS[selected].name}
-                  amountINR={PLANS[selected].priceINR}
-                  onSubmitted={() => { setSelected(null); refreshStatus() }}
-                  onBack={() => setSelected(null)}
-                />
-              </div>
-            ) : (
-              <>
-                {rejected && (
-                  <p role="alert" className="mx-auto mt-10 max-w-xl rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-center text-sm text-destructive">
-                    We couldn&apos;t verify your last payment. Check the transaction ID and submit it again.
-                  </p>
-                )}
-                <div className={cn("mx-auto mt-12 grid max-w-3xl gap-6", offered.length > 1 && "md:grid-cols-2")}>
-                  {offered.map((pid) => {
-                    const pl = PLANS[pid]
-                    const featured = pid === "premium"
-                    return (
-                      <article key={pid} className={cn("relative flex flex-col rounded-2xl border bg-card p-6 shadow-card", featured ? "border-brand/50 shadow-glow" : "border-border")}>
-                        {featured && (
-                          <span className="absolute -top-3 left-6 inline-flex items-center gap-1 rounded-full bg-brand-gradient px-3 py-1 text-xs font-semibold text-primary-foreground">
-                            <Crown className="size-3" aria-hidden /> Best value
+            <div className={cn("mx-auto mt-12 grid max-w-3xl gap-6", offered.length > 1 && "md:grid-cols-2")}>
+              {offered.map((pid) => {
+                const pl = PLANS[pid]
+                const featured = pid === "premium"
+                return (
+                  <article key={pid} className={cn("relative flex flex-col rounded-2xl border bg-card p-6 shadow-card", featured ? "border-brand/50 shadow-glow" : "border-border")}>
+                    {featured && (
+                      <span className="absolute -top-3 left-6 inline-flex items-center gap-1 rounded-full bg-brand-gradient px-3 py-1 text-xs font-semibold text-primary-foreground">
+                        <Crown className="size-3" aria-hidden /> Best value
+                      </span>
+                    )}
+                    <h2 className="text-lg font-semibold">{pl.name}</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">{pl.desc}</p>
+                    <p className="mt-5 flex items-baseline gap-2">
+                      <span className="text-4xl font-semibold tracking-tight">{pl.priceINR}</span>
+                      <span className="text-sm text-muted-foreground">/ 30 days · ≈ {pl.price}</span>
+                    </p>
+                    <ul className="mt-6 flex-1 space-y-3 text-sm">
+                      {pl.features.map((f) => (
+                        <li key={f.text} className="flex items-start gap-2.5">
+                          {f.ok ? <Check className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden /> : <Minus className="mt-0.5 size-4 shrink-0 text-muted-foreground/50" aria-hidden />}
+                          <span className={f.ok ? "text-foreground/90" : "text-muted-foreground/70"}>
+                            {f.text}{!f.ok && <span className="sr-only"> (not included)</span>}
                           </span>
-                        )}
-                        <h2 className="text-lg font-semibold">{pl.name}</h2>
-                        <p className="mt-1 text-sm text-muted-foreground">{pl.desc}</p>
-                        <p className="mt-5 flex items-baseline gap-2">
-                          <span className="text-4xl font-semibold tracking-tight">{pl.priceINR}</span>
-                          <span className="text-sm text-muted-foreground">≈ {pl.price}</span>
-                        </p>
-                        <ul className="mt-6 flex-1 space-y-3 text-sm">
-                          {pl.features.map((f) => (
-                            <li key={f.text} className="flex items-start gap-2.5">
-                              {f.ok ? <Check className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden /> : <Minus className="mt-0.5 size-4 shrink-0 text-muted-foreground/50" aria-hidden />}
-                              <span className={f.ok ? "text-foreground/90" : "text-muted-foreground/70"}>
-                                {f.text}{!f.ok && <span className="sr-only"> (not included)</span>}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                        <Button className="mt-8 w-full" variant={featured ? "default" : "outline"} onClick={() => setSelected(pid)}>
-                          Pay {pl.priceINR} with UPI
-                        </Button>
-                      </article>
-                    )
-                  })}
-                </div>
-              </>
-            )}
+                        </li>
+                      ))}
+                    </ul>
+                    <CheckoutButton plan={pid} className="mt-8 w-full" variant={featured ? "default" : "outline"} label="Continue to Payment" />
+                  </article>
+                )
+              })}
+            </div>
+            <p className="mt-6 flex items-center justify-center gap-2 text-center text-xs text-muted-foreground"><ShieldCheck className="size-3.5" aria-hidden /> Secure checkout by Razorpay. We never see your card or UPI details. Each payment buys 30 days; nothing renews automatically.</p>
 
             <p className="mt-10 text-center text-sm">
               {plan === "basic" ? (
@@ -403,6 +369,7 @@ export default function DevModePage() {
           <Button asChild size="sm" variant="outline"><Link href="/invite">Invite &amp; sharing</Link></Button>
           {plan === "none" && <Button size="sm" variant="gradient" onClick={upgrade}>See plans</Button>}
           {plan === "basic" && <Button size="sm" variant="gradient" onClick={upgrade}>Upgrade to Premium</Button>}
+          {plan !== "none" && <Button size="sm" variant="outline" asChild><Link href="/account/billing">Billing</Link></Button>}
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 /** Paths that must never be indexed (kept in sync with NOINDEX_PATHS in lib/seo/site.ts). */
-const NOINDEX = ["dashboard", "devmode", "profile", "editor", "ide", "admin", "sign-in", "sign-up", "auth", "login", "signup", "sso-callback", "invite", "s", "quiz", "learn"]
+const NOINDEX = ["dashboard", "devmode", "profile", "editor", "ide", "account", "billing", "sign-in", "sign-up", "auth", "login", "signup", "sso-callback", "invite", "s", "quiz", "learn"]
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
