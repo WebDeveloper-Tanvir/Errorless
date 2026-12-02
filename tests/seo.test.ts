@@ -220,7 +220,7 @@ test("private pages: every NOINDEX path has an X-Robots-Tag header rule and a no
   const cfg = readFileSync(new URL("../next.config.mjs", import.meta.url), "utf8")
   const listed = /const NOINDEX = \[([^\]]*)\]/.exec(cfg)![1].match(/"([^"]+)"/g)!.map((s) => s.replace(/"/g, ""))
   assert.deepEqual([...listed].sort(), NOINDEX_PATHS.map((p) => p.slice(1)).sort(), "next.config.mjs NOINDEX is out of sync with lib/seo/site.ts")
-  for (const p of ["dashboard", "devmode", "profile", "editor", "ide", "admin", "sign-in", "sign-up", "auth", "invite", "quiz", "learn"]) {
+  for (const p of ["dashboard", "devmode", "profile", "editor", "ide", "account", "billing", "sign-in", "sign-up", "auth", "invite", "quiz", "learn"]) {
     const layout = readFileSync(new URL(`../app/${p}/layout.tsx`, import.meta.url), "utf8")
     assert.ok(layout.includes("privateMetadata"), `app/${p}/layout.tsx is not noindex`)
   }
@@ -230,7 +230,7 @@ test("private pages: every NOINDEX path has an X-Robots-Tag header rule and a no
 test("middleware: crawlers can reach tools, sitemap, robots and social images without a session", () => {
   const mw = readFileSync(new URL("../middleware.ts", import.meta.url), "utf8")
   for (const route of ['"/tools(.*)"', '"/sitemap.xml"', '"/robots.txt"', '"/opengraph-image(.*)"']) assert.ok(mw.includes(route), `middleware is missing ${route}`)
-  for (const priv of ["/dashboard", "/devmode", "/profile", "/admin"]) assert.ok(!new RegExp(`isPublicRoute[\\s\\S]*?"${priv}`).test(mw.split("clerkMiddleware(")[0]), `${priv} must stay protected`)
+  for (const priv of ["/dashboard", "/devmode", "/profile", "/account", "/billing"]) assert.ok(!new RegExp(`isPublicRoute[\\s\\S]*?"${priv}`).test(mw.split("clerkMiddleware(")[0]), `${priv} must stay protected`)
 })
 
 test("canonical: the root layout no longer forces one canonical on every page", () => {
@@ -290,7 +290,7 @@ test("analytics: landing pages are classified; private paths never are", () => {
   assert.deepEqual(classifyLandingPath("/tools/python-error-fixer"), { page_type: "tool", slug: "python-error-fixer" })
   assert.deepEqual(classifyLandingPath("/tools/"), { page_type: "tools_hub" })
   assert.deepEqual(classifyLandingPath("/pricing"), { page_type: "pricing" })
-  for (const p of ["/dashboard", "/devmode", "/profile", "/admin/payments", "/editor", "/sign-in", "/api/x", "/tools/a/b"]) assert.equal(classifyLandingPath(p), null, p)
+  for (const p of ["/dashboard", "/devmode", "/profile", "/account/billing", "/billing/result", "/editor", "/sign-in", "/api/x", "/tools/a/b"]) assert.equal(classifyLandingPath(p), null, p)
 })
 
 test("analytics: acquisition source uses UTM or referrer hostname only; Do Not Track is honored", () => {

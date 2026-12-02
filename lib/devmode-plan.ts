@@ -2,16 +2,6 @@ import { clerkClient } from "@clerk/nextjs/server"
 
 export type DevPlan = "none" | "basic" | "premium"
 
-export interface PaymentRequest {
-  plan: "basic" | "premium"
-  /** 12-digit UPI reference number (UTR) the customer entered. */
-  utr: string
-  ts: number
-  status: "pending" | "rejected"
-}
-
-export const PLAN_PRICE_INR = { basic: 209, premium: 419 } as const
-
 const list = (v?: string) => (v ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
 
 /**
@@ -29,14 +19,18 @@ export async function isAdmin(userId: string): Promise<boolean> {
 }
 
 /**
- * The Dev Mode plan is stored on the Clerk user (publicMetadata.devmodePlan) and
- * is only ever written by the server after an admin approves a payment.
- * Admins get Premium so they can test every feature.
+ * The Dev Mode plan is stored on the Clerk user (publicMetadata.devmodePlan). It is written only by the
+ * server, after Razorpay has confirmed a captured payment (lib/billing). devmodePlanUntil is the end of the
+ * paid period; once it passes the plan reads as "none". Accounts activated before billing existed have no
+ * devmodePlanUntil and keep their access. Admins get Premium so they can test every feature.
  */
 export async function getDevmodePlan(userId: string): Promise<DevPlan> {
   if (await isAdmin(userId)) return "premium"
   const client = await clerkClient()
   const user = await client.users.getUser(userId)
   const p = user.publicMetadata?.devmodePlan
-  return p === "basic" || p === "premium" ? p : "none"
+  if (p !== "basic" && p !== "premium") return "none"
+  const until = user.publicMetadata?.devmodePlanUntil
+  if (typeof until === "number" && until <= Date.now()) return "none"
+  return p
 }
