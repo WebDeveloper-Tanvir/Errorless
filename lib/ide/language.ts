@@ -1,118 +1,119 @@
 /**
  * The single source of truth for "what is this file and how can it run".
- * Detection is by file extension only. Nothing falls back to Python: an unknown or
- * non-runnable file reports that it cannot run instead of pretending it did.
+ * Detection is by file extension only. Nothing falls back to Python: an unknown or non-runnable file
+ * says so instead of pretending it ran.
  *
- * Two kinds of runtime:
- *  - browser: html, css, javascript, typescript, python (sandboxed, no server involved)
- *  - judge0:  everything compiled or server-side, executed by the Errorless-managed Judge0 service.
- *    Judge0 language IDs are NEVER hardcoded here: `judge0.match` is matched against the provider's
- *    live /languages list (see lib/ide/exec/resolve.ts), so a language is only offered when the
- *    deployment really has it.
+ * EVERYTHING here runs in the user's browser. There is no execution server, no paid API and no API
+ * key. A language is only marked as available when a real runtime for it was loaded and executed in
+ * a browser (see docs/IDE.md for the investigation and the tests that back each claim); languages
+ * without such a runtime are listed as "unavailable" with the reason, never faked.
  */
 export type RuntimeKind =
-  | "html"        // rendered in the sandboxed preview
-  | "css"         // applied to the project's HTML in the preview
-  | "browser-js"  // executed in the sandboxed browser frame
-  | "browser-ts"  // transpiled in the browser, then executed like JavaScript
-  | "python"      // Pyodide (WebAssembly) in a sandboxed worker
-  | "remote"      // executed by the managed execution service (/api/ide/execute)
-  | "none"        // known file type with nothing to execute (data, docs, config)
-  | "unsupported" // code we have no runtime for
+  | "html"          // rendered in the sandboxed preview
+  | "css"           // applied to the project's HTML in the preview
+  | "browser-js"    // executed in the sandboxed preview frame
+  | "browser-ts"    // transpiled with the TypeScript compiler, then executed like JavaScript
+  | "browser-react" // JSX/TSX: transpiled and bundled into one sandboxed page with React 18
+  | "python"        // Pyodide (CPython on WebAssembly) in a sandboxed worker
+  | "clang"         // Clang/LLD on WebAssembly compiles C/C++; the result runs under WASI
+  | "sqlite"        // SQLite on WebAssembly (sql.js)
+  | "lua"           // Lua 5.4 on WebAssembly (wasmoon)
+  | "none"          // known file type with nothing to execute (data, docs, config)
+  | "unsupported"   // code for which no browser runtime is available
 
-/** How extra project files reach the compiler/interpreter on the execution service. */
-export type MultiFileMode =
-  | "compiler-args" // other sources are passed to the compiler as arguments (C, C++, Java, Go)
-  | "cwd"           // other files sit next to the entry and are found by import/include/require
-  | "none"          // single-file only: other files are not sent (and the user is told)
+/** How much of the language really runs. */
+export type Availability = "full" | "partial" | "experimental" | "unavailable"
 
-export interface Judge0Spec {
-  /** Matched against Judge0's language names, e.g. "C++ (GCC 9.2.0)". */
-  match: RegExp
-  /** Preferred among several matches (e.g. GCC over Clang). */
-  prefer?: RegExp
-  /** File name Judge0 saves the entry as; used to show the user's own file name in compiler messages. */
-  sourceName: string
-  compiled: boolean
-  multiFile: MultiFileMode
-  /** Extensions of sources that must be passed to the compiler when multiFile is "compiler-args". */
-  sourceExts?: string[]
+export const AVAILABILITY_LABEL: Record<Availability, string> = {
+  full: "Fully supported",
+  partial: "Partially supported",
+  experimental: "Experimental",
+  unavailable: "Unavailable",
 }
 
 export interface LanguageDef {
-  /** Stable key, also the value sent to /api/ide/execute. */
+  /** Stable key. */
   key: string
   label: string
   /** Monaco language id for syntax highlighting. */
   monaco: string
   extensions: string[]
   runtime: RuntimeKind
-  provider: "browser" | "judge0" | "none"
+  /** The open-source runtime that executes it (empty when none). */
+  provider: string
   defaultFilename: string
-  /** Whether the program can read stdin. */
+  /** Whether the program can read standard input (the Input tab). */
   stdin: boolean
-  judge0?: Judge0Spec
+  /** Whether other project files take part in a run (imports, includes, linked sources). */
+  multiFile: boolean
+  availability: Availability
+  /** Honest limits, shown in the language list. */
+  limitations: string[]
+  /** One-off download for the runtime, shown before first use. */
+  download?: string
+  /** Compiler configuration (compiled languages). */
+  compiler?: { std: string; family: "c" | "cpp" }
 }
 
-const J = (match: RegExp, sourceName: string, compiled: boolean, multiFile: MultiFileMode, extra: Partial<Judge0Spec> = {}): Judge0Spec => ({ match, sourceName, compiled, multiFile, ...extra })
-const remote = (key: string, label: string, extensions: string[], defaultFilename: string, judge0: Judge0Spec, monaco = key): LanguageDef =>
-  ({ key, label, monaco, extensions, runtime: "remote", provider: "judge0", defaultFilename, stdin: true, judge0 })
-const browser = (key: string, label: string, extensions: string[], runtime: RuntimeKind, defaultFilename: string, stdin = false): LanguageDef =>
-  ({ key, label, monaco: key, extensions, runtime, provider: "browser", defaultFilename, stdin })
+const lang = (key: string, label: string, extensions: string[], runtime: RuntimeKind, defaultFilename: string, d: Partial<LanguageDef> & { provider: string; availability: Availability }): LanguageDef =>
+  ({ key, label, monaco: key, extensions, runtime, defaultFilename, stdin: false, multiFile: false, limitations: [], ...d })
+const unavailable = (key: string, label: string, extensions: string[], defaultFilename: string, reason: string, monaco = key): LanguageDef =>
+  ({ key, label, monaco, extensions, runtime: "unsupported", provider: "", defaultFilename, stdin: false, multiFile: false, availability: "unavailable", limitations: [reason] })
 const inert = (key: string, label: string, extensions: string[], monaco = key): LanguageDef =>
-  ({ key, label, monaco, extensions, runtime: "none", provider: "none", defaultFilename: `file.${extensions[0]}`, stdin: false })
+  ({ key, label, monaco, extensions, runtime: "none", provider: "", defaultFilename: `file.${extensions[0]}`, stdin: false, multiFile: false, availability: "unavailable", limitations: ["Not executable: a data/markup file."] })
+
+const NO_RUNTIME = "No open-source browser runtime for it was verified (see docs/IDE.md), so it is not offered."
 
 export const LANGUAGES: readonly LanguageDef[] = [
-  // ── browser runtimes (preserved) ──
-  browser("html", "HTML", ["html", "htm"], "html", "index.html"),
-  browser("css", "CSS", ["css"], "css", "style.css"),
-  browser("javascript", "JavaScript", ["js", "mjs", "cjs"], "browser-js", "script.js"),
-  browser("typescript", "TypeScript", ["ts", "mts"], "browser-ts", "main.ts"),
-  browser("python", "Python", ["py"], "python", "main.py"),
-  // ── managed execution service (Judge0) ──
-  remote("c", "C", ["c"], "main.c", J(/^C \(GCC/i, "main.c", true, "compiler-args", { sourceExts: ["c"], prefer: /GCC/i })),
-  remote("cpp", "C++", ["cpp", "cc", "cxx"], "main.cpp", J(/^C\+\+ \(GCC/i, "main.cpp", true, "compiler-args", { sourceExts: ["cpp", "cc", "cxx"] })),
-  remote("java", "Java", ["java"], "Main.java", J(/^Java \(/i, "Main.java", true, "compiler-args", { sourceExts: ["java"] })),
-  remote("csharp", "C#", ["cs"], "Program.cs", J(/^C# \(/i, "Main.cs", true, "none")),
-  remote("php", "PHP", ["php"], "index.php", J(/^PHP/i, "script.php", false, "cwd")),
-  remote("go", "Go", ["go"], "main.go", J(/^Go \(/i, "main.go", true, "compiler-args", { sourceExts: ["go"] })),
-  remote("rust", "Rust", ["rs"], "main.rs", J(/^Rust/i, "main.rs", true, "cwd")),
-  remote("ruby", "Ruby", ["rb"], "main.rb", J(/^Ruby/i, "script.rb", false, "cwd")),
-  remote("kotlin", "Kotlin", ["kt"], "Main.kt", J(/^Kotlin/i, "Main.kt", true, "none")),
-  remote("swift", "Swift", ["swift"], "main.swift", J(/^Swift/i, "main.swift", true, "none")),
-  remote("dart", "Dart", ["dart"], "main.dart", J(/^Dart/i, "main.dart", false, "none")),
-  remote("r", "R", ["r"], "script.r", J(/^R \(/i, "script.r", false, "cwd")),
-  remote("perl", "Perl", ["pl", "pm"], "script.pl", J(/^Perl/i, "script.pl", false, "cwd")),
-  remote("bash", "Bash", ["sh", "bash"], "script.sh", J(/^Bash/i, "script.sh", false, "cwd"), "shell"),
-  remote("assembly", "Assembly (NASM)", ["asm"], "main.asm", J(/^Assembly/i, "main.asm", true, "none"), "asm"),
-  remote("sql", "SQL (SQLite)", ["sql"], "query.sql", J(/^SQL/i, "script.sql", false, "none")),
-  remote("lua", "Lua", ["lua"], "script.lua", J(/^Lua/i, "script.lua", false, "cwd")),
-  remote("scala", "Scala", ["scala"], "Main.scala", J(/^Scala/i, "Main.scala", true, "none")),
-  remote("haskell", "Haskell", ["hs"], "main.hs", J(/^Haskell/i, "main.hs", true, "cwd")),
-  remote("objective-c", "Objective-C", ["m"], "main.m", J(/^Objective-C/i, "main.m", true, "none"), "objective-c"),
-  remote("fortran", "Fortran", ["f90", "f95", "f03", "f", "for"], "main.f90", J(/^Fortran/i, "main.f90", true, "none")),
-  remote("pascal", "Pascal", ["pas", "pp"], "main.pas", J(/^Pascal/i, "main.pas", true, "none")),
-  remote("cobol", "COBOL", ["cob", "cbl"], "main.cbl", J(/^COBOL/i, "main.cbl", true, "none")),
-  remote("clojure", "Clojure", ["clj"], "main.clj", J(/^Clojure/i, "main.clj", false, "none")),
-  remote("elixir", "Elixir", ["ex", "exs"], "main.exs", J(/^Elixir/i, "main.exs", false, "none")),
-  remote("erlang", "Erlang", ["erl"], "main.erl", J(/^Erlang/i, "main.erl", true, "none")),
-  remote("fsharp", "F#", ["fs"], "Main.fs", J(/^F# /i, "Main.fs", true, "none"), "fsharp"),
-  remote("vb", "Visual Basic", ["vb"], "Main.vb", J(/^Visual Basic/i, "Main.vb", true, "none"), "vb"),
-  // ── known but not runnable ──
-  // JSX/TSX need React and a bundler, which neither the browser runner nor Judge0 provides.
-  { key: "jsx", label: "JSX", monaco: "javascript", extensions: ["jsx"], runtime: "unsupported", provider: "none", defaultFilename: "App.jsx", stdin: false },
-  { key: "tsx", label: "TSX", monaco: "typescript", extensions: ["tsx"], runtime: "unsupported", provider: "none", defaultFilename: "App.tsx", stdin: false },
+  lang("html", "HTML", ["html", "htm"], "html", "index.html", { provider: "Sandboxed iframe", availability: "full", multiFile: true, limitations: ["Linked local CSS/JS files are inlined; network access is limited to https resources."] }),
+  lang("css", "CSS", ["css"], "css", "style.css", { provider: "Sandboxed iframe", availability: "full", multiFile: true }),
+  lang("javascript", "JavaScript", ["js", "mjs", "cjs"], "browser-js", "script.js", { provider: "Browser JS engine (sandboxed iframe)", availability: "full", multiFile: true }),
+  lang("typescript", "TypeScript", ["ts", "mts"], "browser-ts", "main.ts", { provider: "TypeScript compiler (transpile) + browser JS engine", availability: "partial", multiFile: true, download: "8.7 MB (cached)", limitations: ["Syntax is checked and types are erased; type errors are NOT reported."] }),
+  lang("jsx", "JSX (React)", ["jsx"], "browser-react", "App.jsx", { monaco: "javascript", provider: "TypeScript compiler + React 18 (sandboxed iframe)", availability: "partial", multiFile: true, download: "8.7 MB + 0.15 MB (cached)", limitations: ["Only react and react-dom (React 18) can be imported; other npm packages are not available.", "Relative imports of your own .jsx/.tsx/.js/.css/.json files work."] }),
+  lang("tsx", "TSX (React)", ["tsx"], "browser-react", "App.tsx", { monaco: "typescript", provider: "TypeScript compiler + React 18 (sandboxed iframe)", availability: "partial", multiFile: true, download: "8.7 MB + 0.15 MB (cached)", limitations: ["Types are erased, not checked.", "Only react and react-dom (React 18) can be imported; other npm packages are not available."] }),
+  lang("python", "Python", ["py"], "python", "main.py", { provider: "Pyodide (CPython 3.14 on WebAssembly)", availability: "full", stdin: true, multiFile: true, download: "~13 MB (cached)", limitations: ["Input comes from the Input tab (not interactive).", "Only pure-Python and Pyodide-bundled packages can be imported; no sockets or threads."] }),
+  lang("sql", "SQL (SQLite)", ["sql"], "sqlite", "query.sql", { provider: "SQLite on WebAssembly (sql.js)", availability: "full", download: "~0.7 MB", limitations: ["SQLite dialect only; each run starts with an empty in-memory database.", "Only the active .sql file is executed."] }),
+  lang("lua", "Lua", ["lua"], "lua", "script.lua", { provider: "Lua 5.4 on WebAssembly (wasmoon)", availability: "full", stdin: true, multiFile: true, download: "~0.4 MB", limitations: ["No real disk or network access (in-memory file system only).", "Input comes from the Input tab (not interactive)."] }),
+  lang("c", "C", ["c"], "clang", "main.c", { monaco: "c", provider: "Clang/LLD on WebAssembly (YoWASP) + WASI", availability: "full", stdin: true, multiFile: true, download: "104 MB raw (~27 MB compressed), once, then cached", compiler: { std: "c17", family: "c" }, limitations: ["Targets wasm32-wasi: no threads, sockets or real file system; memory capped at 256 MiB.", "Input comes from the Input tab (not interactive)."] }),
+  lang("cpp", "C++", ["cpp", "cc", "cxx"], "clang", "main.cpp", { monaco: "cpp", provider: "Clang/LLD on WebAssembly (YoWASP) + WASI", availability: "partial", stdin: true, multiFile: true, download: "104 MB raw (~27 MB compressed), once, then cached", compiler: { std: "c++17", family: "cpp" }, limitations: ["C++ exceptions (try/catch/throw) are not supported in this build; code using them fails to compile with Clang's own error.", "No threads, sockets or real file system; memory capped at 256 MiB.", "Input comes from the Input tab (not interactive)."] }),
+  // ── investigated, no verified browser runtime: shown honestly, never faked ──
+  unavailable("java", "Java", ["java"], "Main.java", `${NO_RUNTIME} (it would need javac and a JVM in the browser.)`),
+  unavailable("csharp", "C#", ["cs"], "Program.cs", `${NO_RUNTIME} (it would need the C# compiler and the .NET runtime in the browser.)`, "csharp"),
+  unavailable("go", "Go", ["go"], "main.go", `${NO_RUNTIME} (it would need the Go compiler in the browser.)`),
+  unavailable("rust", "Rust", ["rs"], "main.rs", `${NO_RUNTIME} (it would need rustc in the browser.)`),
+  unavailable("php", "PHP", ["php"], "index.php", "A PHP WebAssembly build exists (php-wasm, ~94 MB) but was not verified here, so PHP is not offered."),
+  unavailable("ruby", "Ruby", ["rb"], "main.rb", "A Ruby WebAssembly build exists (@ruby/wasm-wasi, ~106 MB) but was not verified here, so Ruby is not offered."),
+  unavailable("kotlin", "Kotlin", ["kt"], "Main.kt", "Kotlin's browser playground needs a compile server; no standalone browser compiler was found."),
+  unavailable("swift", "Swift", ["swift"], "main.swift", NO_RUNTIME),
+  unavailable("dart", "Dart", ["dart"], "main.dart", NO_RUNTIME),
+  unavailable("r", "R", ["r"], "script.r", "WebR exists (~49 MB) but was not verified here and its licence was not confirmed, so R is not offered."),
+  unavailable("perl", "Perl", ["pl", "pm"], "script.pl", NO_RUNTIME),
+  unavailable("bash", "Bash", ["sh", "bash"], "script.sh", "Only a JavaScript re-implementation of shell (not real Bash) was found and it was not verified here, so Bash is not offered.", "shell"),
+  unavailable("assembly", "Assembly", ["asm"], "main.asm", `${NO_RUNTIME} (the bundled WebAssembly Clang targets WebAssembly, not x86 assembly.)`, "asm"),
+  unavailable("scala", "Scala", ["scala"], "Main.scala", NO_RUNTIME),
+  unavailable("haskell", "Haskell", ["hs"], "main.hs", NO_RUNTIME),
+  unavailable("objective-c", "Objective-C", ["m"], "main.m", NO_RUNTIME),
+  unavailable("fortran", "Fortran", ["f90", "f95", "f03", "f", "for"], "main.f90", NO_RUNTIME),
+  unavailable("pascal", "Pascal", ["pas", "pp"], "main.pas", NO_RUNTIME),
+  unavailable("cobol", "COBOL", ["cob", "cbl"], "main.cbl", NO_RUNTIME),
+  unavailable("clojure", "Clojure", ["clj"], "main.clj", "Browser Clojure dialects exist (scittle, cherry) but they are not Clojure and were not verified here, so it is not offered."),
+  unavailable("elixir", "Elixir", ["ex", "exs"], "main.exs", NO_RUNTIME),
+  unavailable("erlang", "Erlang", ["erl"], "main.erl", NO_RUNTIME),
+  unavailable("fsharp", "F#", ["fs"], "Main.fs", "fable-standalone (F# to JavaScript) exists but was not verified here, so F# is not offered.", "fsharp"),
+  unavailable("vb", "Visual Basic", ["vb"], "Main.vb", NO_RUNTIME, "vb"),
+  // ── non-executable file types ──
   inert("json", "JSON", ["json"]),
   inert("markdown", "Markdown", ["md"]),
   inert("plaintext", "Text", ["txt"]),
   inert("xml", "XML", ["xml"]),
   inert("yaml", "YAML", ["yml", "yaml"]),
-  { key: "c-header", label: "C header", monaco: "c", extensions: ["h"], runtime: "none", provider: "none", defaultFilename: "util.h", stdin: false },
-  { key: "cpp-header", label: "C++ header", monaco: "cpp", extensions: ["hpp", "hh"], runtime: "none", provider: "none", defaultFilename: "util.hpp", stdin: false },
+  { ...inert("c-header", "C header", ["h"], "c"), defaultFilename: "util.h", limitations: ["Header file: it is compiled together with the .c / .cpp files that include it."] },
+  { ...inert("cpp-header", "C++ header", ["hpp", "hh"], "cpp"), defaultFilename: "util.hpp", limitations: ["Header file: it is compiled together with the .cpp files that include it."] },
 ]
 
-export const REMOTE_LANGUAGES: readonly LanguageDef[] = LANGUAGES.filter((l) => l.provider === "judge0")
-export const remoteLanguage = (key: string): LanguageDef | undefined => REMOTE_LANGUAGES.find((l) => l.key === key)
+export const languageByKey = (key: string): LanguageDef | undefined => LANGUAGES.find((l) => l.key === key)
+/** Languages that can actually be run (what the language selector offers as runnable). */
+export const RUNNABLE_LANGUAGES = LANGUAGES.filter((l) => l.availability !== "unavailable")
 
 export interface LanguageInfo {
   id: string
@@ -120,8 +121,6 @@ export interface LanguageInfo {
   /** Monaco language id for syntax highlighting. */
   monaco: string
   runtime: RuntimeKind
-  /** Registry key for remote runtimes (sent to /api/ide/execute). */
-  remote?: string
   def?: LanguageDef
 }
 
@@ -139,7 +138,7 @@ export function extensionOf(filename: string): string {
 export function detectLanguage(filename: string): LanguageInfo {
   const d = BY_EXT.get(extensionOf(filename))
   if (!d) return UNKNOWN
-  return { id: d.key, label: d.label, monaco: d.monaco, runtime: d.runtime, remote: d.provider === "judge0" ? d.key : undefined, def: d }
+  return { id: d.key, label: d.label, monaco: d.monaco, runtime: d.runtime, def: d }
 }
 
 /** Why a file can't be run, in words fit for the terminal. Empty string when it can run. */
@@ -149,9 +148,9 @@ export function cannotRunReason(filename: string): string {
     case "none":
       return `${filename} is a ${info.label} file. There is nothing to execute.`
     case "unsupported":
-      return extensionOf(filename) === "jsx" || extensionOf(filename) === "tsx"
-        ? `${filename}: JSX/TSX needs React and a bundler, which the in-browser runner does not include.`
-        : `${filename}: no runtime is available for this file type. Run \`help\` to see what is supported.`
+      return info.def
+        ? `${info.label} cannot run here: ${info.def.limitations[0] ?? "no browser runtime is available."}`
+        : `${filename}: no runtime is available for this file type. Type languages to see what is supported.`
     default:
       return ""
   }

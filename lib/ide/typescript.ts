@@ -12,14 +12,28 @@ interface TsLike {
   transpileModule(code: string, o: unknown): { outputText: string; diagnostics?: readonly { start?: number; messageText: unknown; file?: { getLineAndCharacterOfPosition(p: number): { line: number; character: number } } }[] }
   ScriptTarget: Record<string, number>
   ModuleKind: Record<string, number>
+  JsxEmit?: Record<string, number>
   flattenDiagnosticMessageText(m: unknown, nl: string): string
 }
 
-export function transpileWith(ts: TsLike, code: string, fileName: string): TsResult {
+export interface TranspileOptions {
+  /** CommonJS output is used by the React runner, which bundles project files into one page. */
+  module?: "esnext" | "commonjs"
+  /** Compile JSX with the automatic runtime (no `import React` needed). */
+  jsx?: boolean
+}
+
+export function transpileWith(ts: TsLike, code: string, fileName: string, opts: TranspileOptions = {}): TsResult {
   const out = ts.transpileModule(code, {
     fileName,
     reportDiagnostics: true,
-    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext, sourceMap: false, esModuleInterop: true },
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2020,
+      module: opts.module === "commonjs" ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
+      ...(opts.jsx && ts.JsxEmit ? { jsx: ts.JsxEmit.ReactJSX } : {}),
+      sourceMap: false,
+      esModuleInterop: true,
+    },
   })
   const diagnostics = (out.diagnostics ?? []).map((d) => {
     const pos = d.start !== undefined && d.file ? d.file.getLineAndCharacterOfPosition(d.start) : { line: 0, character: 0 }
@@ -47,6 +61,6 @@ export function loadTypeScript(): Promise<TsLike> {
   return loading
 }
 
-export async function transpileTs(code: string, fileName: string): Promise<TsResult> {
-  return transpileWith(await loadTypeScript(), code, fileName)
+export async function transpileTs(code: string, fileName: string, opts?: TranspileOptions): Promise<TsResult> {
+  return transpileWith(await loadTypeScript(), code, fileName, opts)
 }

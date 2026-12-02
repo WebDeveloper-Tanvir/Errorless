@@ -13,6 +13,7 @@
     "postinstall": "node scripts/prepare-ide-runtime.mjs"
   },
   "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
     "@clerk/nextjs": "^6.5.0",
     "@convex-dev/auth": "^0.0.90",
     "@emotion/is-prop-valid": "latest",
@@ -49,6 +50,7 @@
     "@supabase/ssr": "latest",
     "@supabase/supabase-js": "latest",
     "@vercel/analytics": "latest",
+    "@yowasp/clang": "^22.0.0-git20695-13",
     "autoprefixer": "^10.4.20",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -65,15 +67,19 @@
     "react": "19.2.0",
     "react-day-picker": "9.8.0",
     "react-dom": "19.2.0",
+    "react-dom18": "npm:react-dom@^18.3.1",
     "react-hook-form": "^7.60.0",
     "react-markdown": "latest",
     "react-resizable-panels": "^2.1.7",
+    "react18": "npm:react@^18.3.1",
     "recharts": "2.15.4",
     "sonner": "^1.7.4",
+    "sql.js": "^1.17.0",
     "tailwind-merge": "^2.5.5",
     "tailwindcss-animate": "^1.0.7",
     "typescript": "^5",
     "vaul": "^0.9.9",
+    "wasmoon": "^1.16.0",
     "zod": "3.25.76"
   },
   "devDependencies": {

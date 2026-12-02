@@ -44,7 +44,7 @@ export function resolveRef(files: readonly ProjectFile[], fromPath: string, ref:
 }
 
 const isExternal = (u: string) => /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(u.trim())
-const escScript = (s: string) => s.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--")
+export const escScript = (s: string) => s.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--")
 const escStyle = (s: string) => s.replace(/<\/(style)/gi, "<\\/$1")
 
 /** Restrictive CSP for previews. Static assets and libraries from https are allowed; nothing else. */
@@ -73,7 +73,7 @@ export interface BuildResult {
   lineOffset?: number
 }
 
-const head = (nonce: string, origin: string) =>
+export const previewHead = (nonce: string, origin: string) =>
   `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><script>${escScript(bridgeScript(nonce, origin))}</script>`
 
 function injectHead(html: string, inject: string): string {
@@ -131,7 +131,7 @@ export function buildPreview(input: BuildInput): BuildResult {
   const kind = detectLanguage(entry.name).runtime
   const notes: string[] = []
   const missing: string[] = []
-  const inject = head(nonce, parentOrigin)
+  const inject = previewHead(nonce, parentOrigin)
   const page = pageFor(files, entry)
 
   if (kind === "html" && page) {

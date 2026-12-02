@@ -291,7 +291,6 @@ export function IDEContainer() {
             onStop={rt.stop}
             input={rt.input}
             onInputChange={rt.setInput}
-            exec={rt.exec}
           />
         </div>
 
