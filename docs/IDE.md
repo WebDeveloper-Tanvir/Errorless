@@ -1,58 +1,75 @@
-# Errorless IDE: runtime and AI assistant
+# Errorless IDE: in-browser runtimes and AI assistant
 
-How code runs, how the assistant works, what you must configure, and what is *not* supported.
+Every language runs **in the user's browser**. There is no execution server, no paid or hosted compiler API (no Judge0, Piston or RapidAPI), no API keys for execution and nothing for users to install. The app stays on Vercel; the runtimes are static files.
 
 ## What runs where
 
-| File type | Runs in | Notes |
+| Language | Status | Runtime (open source) | Download (once, then cached) |
+|---|---|---|---|
+| HTML, CSS, JavaScript | Fully supported | Sandboxed iframe + the browser's own engine | none |
+| TypeScript | Partially supported | TypeScript compiler (transpile only) | 8.7 MB |
+| JSX / TSX (React) | Partially supported | TypeScript compiler + React 18 UMD in a sandboxed page | 8.7 MB + 0.15 MB |
+| Python | Fully supported | Pyodide (CPython 3.14 / WebAssembly) | ~13 MB |
+| SQL | Fully supported | SQLite / WebAssembly (sql.js, MIT) | ~0.7 MB |
+| Lua | Fully supported | Lua 5.4 / WebAssembly (wasmoon, MIT) | ~0.4 MB |
+| C | Fully supported | Clang + LLD for WebAssembly (`@yowasp/clang`, ISC) + WASI shim (`@bjorn3/browser_wasi_shim`, MIT/Apache-2.0) | 104 MB raw, ~27 MB gzip |
+| C++ | Partially supported | same as C | same as C |
+| Java, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Dart, R, Perl, Bash, Assembly, Scala, Haskell, Objective-C, Fortran, Pascal, COBOL, Clojure, Elixir, Erlang, F#, Visual Basic | **Unavailable** | none verified | n/a |
+
+"Partially supported" means it really runs but with a stated gap: TypeScript and TSX do not check types; JSX/TSX can import only `react`, `react-dom` and project files; C++ has exceptions disabled in this build (`try/catch/throw` fail to compile with Clang's own message). The registry (`lib/ide/language.ts`) is the single source of truth: id, name, extensions, runtime, provider, default file, stdin, multi-file, compiler config, **status** and **limitations**. The Input tab's language list shows the status of every language and never offers an unavailable one as runnable. A run prints `✓ Execution completed.` only when code really executed and finished without error.
+
+### Language investigation (what was and was not verified)
+
+Only what was actually executed in Chrome is marked available. For the rest, the runtime exists on npm but was **not** verified here, or none was found. Nothing was forced into a different runtime.
+
+| Language | Candidate found | Verdict |
 |---|---|---|
-| `.html` / `.htm` | Sandboxed preview iframe | Linked `style.css` / `.js` files from the project are inlined. |
-| `.css` | Same preview | Shown inside the project's HTML page; if none exists you are told. |
-| `.js` `.mjs` `.cjs` | Sandboxed preview iframe | `console.*` and runtime errors are captured. DOM is available. |
-| `.ts` `.mts` | Transpiled in the browser, then as JS | **Syntax-only**: no type checking. Syntax errors stop the run. |
-| `.py` | Pyodide (WebAssembly) in a Web Worker inside a sandboxed iframe | Standard library only by default; `input()` reads the Input tab, then raises `EOFError`. |
-| C, C++, Java, C#, PHP, Go, Rust, Ruby, Kotlin, Swift, Dart, R, Perl, Bash, Assembly, SQL, Lua, Scala, Haskell, Objective-C, Fortran, Pascal, COBOL, Clojure, Elixir, Erlang, F#, Visual Basic | Errorless execution service (Judge0), see below | Needs `EXEC_SERVICE_URL`; each language is enabled only if the live service lists it. |
-| everything else | not runnable | The terminal says so; nothing is reported as success. |
+| C, C++ | `@yowasp/clang` (ISC) | Verified in headless Chrome: compile errors, multi-file, stdin, traps, exit codes. Real Hello World, multi-file C++, syntax-error and trap tests ran. |
+| SQL | `sql.js` (MIT) | Verified in Chrome. |
+| Lua | `wasmoon` (MIT) | Verified in Chrome (stdin, `require` of project files). |
+| Python | Pyodide | Verified in Chrome (multi-file, stdin). |
+| PHP | `php-wasm` (Apache-2.0 OR GPL-2.0, ~94 MB; `@php-wasm/*` is GPL) | Not verified, not offered. |
+| Ruby | `@ruby/wasm-wasi` (MIT, ~106 MB) | Not verified, not offered. |
+| R | `webr` (~49 MB, licence not confirmed) | Not verified, not offered. |
+| Bash | `just-bash` (JS re-implementation, not real Bash) | Not verified, not offered. |
+| F# | `fable-standalone` (F# to JS) | Not verified, not offered. |
+| Clojure | scittle / cherry (Clojure-like dialects) | Not verified, not offered. |
+| Kotlin | Kotlin playground needs a compile server | Not offered. |
+| Java, C#, Go, Rust, Swift, Dart, Perl, Assembly, Scala, Haskell, Objective-C, Fortran, Pascal, COBOL, Elixir, Erlang, Visual Basic | No usable maintained open-source browser runtime found in an npm survey | Not offered. |
 
-A run only prints `✓ Execution completed.` when code actually executed and finished without error.
+## Architecture
 
-## Terminal
+```
+IDE (use-ide-runtime.ts)            run(file)
+   |                                   |
+   |   lib/ide/router.ts   planRun(): pick runtime, entry point, linked sources, project files, limits
+   |                                   |
+   |   lib/ide/language.ts  registry: status + limitations (refuses unavailable languages)
+   |                                   |
+   +- html/css/js/ts ---> preview iframe (lib/ide/project.ts, bridge.ts)
+   +- jsx/tsx ----------> lib/ide/react.ts: transpile reachable files (TypeScript), bundle into one sandboxed page with React 18
+   +- python/c/c++/sql/lua -> lib/ide/sandbox/runner.ts (SandboxRunner)
+                               hidden <iframe sandbox="allow-scripts"> (opaque origin, CSP)
+                                 -> Web Worker from a Blob (lib/ide/sandbox/workers/{python,clang,sql,lua}.ts)
+                                      loads its runtime from /ide-runtime/<name>/ (self-hosted)
+```
 
-`help`, `clear`, `languages`, `run <file>`, `run` (re-runs the active file). The Input tab holds stdin, command-line arguments, compiler options and a manual language override; Stop cancels a run. It is **not a shell**: `npm`, `git`, `pip` etc. are refused with an explanation.
+- One generic host (`SandboxRunner`) is used by every WebAssembly runtime; a runtime is just a worker source plus a payload. Messages: `ready`, `progress`, `phase` (compile/run), `stdout`, `stderr`, `done`, `error`, all validated with a per-run nonce (`sandbox/protocol.ts`).
+- **Lazy loading and caching**: no runtime loads at IDE start. The first run of a language loads its runtime (progress and download size are printed); the browser HTTP cache keeps it afterwards, and the worker stays warm between runs. Files are served with `Cache-Control` and CORS/CORP headers (`next.config.mjs`).
+- **C/C++**: Clang compiles to `wasm32-wasi` inside the worker; the result is instantiated and run with a WASI shim (stdin from the Input tab, stdout/stderr streamed). Compile time and run time are measured separately. A failed compile never reaches the run step. Multi-file: all sources of the same language in the project are compiled and linked (no concatenation), headers are found with `#include`; if the file you run has no `main()`, the only file that has one is used (and the terminal says so); several `main()`s is an error, not a guess. Allowed compiler flags (Input tab): `-O0..-O3/-Os/-Oz`, `-std=`, `-W…`, `-D…`, `-g`, `-w`, `-fno-…`, `-ffast-math`, `-fsanitize=…`; everything else is rejected with a note.
+- **Python / Lua**: other `.py` / `.lua` files in the entry's folder are written to the interpreter's file system next to it (`import helper` / `require("helper")`), and removed afterwards so no stale module survives.
+- **Java-style entry detection** is not applicable (Java is unavailable).
 
-## Security model
+## Security model (read this honestly)
+
+Browser execution is **not** server-side sandboxing and a Web Worker is not a complete security boundary. What is done:
 
 - Untrusted code never runs in the Next.js process or on the app origin.
-- The preview and Python frames use `sandbox="allow-scripts"` (preview also `allow-modals`) **without** `allow-same-origin`: they get an opaque origin, so no cookies, storage, tokens or DOM access to the app.
-- Messages from frames are validated (source, per-run nonce, type, size caps) and treated as text; nothing is evaluated in the parent.
-- The preview CSP and the Python frame CSP are injected into each document. Python can only fetch its own runtime files.
-- Stop / timeout destroys the Python iframe (the only dependable way to interrupt WebAssembly). Browser JS in the preview is stopped by clearing the preview.
-- Server languages: `/api/ide/execute` requires sign-in, validates every field (paths, sizes, flag characters), rate-limits (20 runs/min/user) and caps concurrency (per user and global), then submits to a **separate** Judge0 service. The service URL and key come only from server env; the browser never sees them and users cannot supply a URL. Every submission sets `enable_network:false` and explicit CPU, wall, memory and file limits. Nothing executes in the Next.js process.
-
-## Setup and deployment
-
-`npm install` runs `postinstall` → `scripts/prepare-ide-runtime.mjs`, which copies Pyodide (~20 MB) and TypeScript into `public/ide-runtime/` (git-ignored). If it fails it warns; Python/TS then show a load error instead of running. CI/hosting must run `npm install` with scripts enabled (or `npm run prepare:ide`).
-
-`next.config.mjs` serves `/ide-runtime/*` with `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin` (the sandboxed worker has an opaque origin, so it fetches cross-origin). `middleware.ts` makes `/ide-runtime` public. If you put the runtime on a CDN instead, set `NEXT_PUBLIC_PYODIDE_BASE_URL` (must end with the Pyodide folder and send the same CORS headers).
-
-| Variable | Purpose | Required |
-|---|---|---|
-| `EXEC_SERVICE_URL` | Base URL of the Judge0 service (https in production) | For compiled/server languages |
-| `EXEC_SERVICE_KEY` | Auth token for that service (sent as `EXEC_SERVICE_AUTH_HEADER`, default `X-Auth-Token`; RapidAPI key when `EXEC_SERVICE_FLAVOR=rapidapi`) | Yes if the service requires auth |
-| `EXEC_SERVICE_FLAVOR`, `EXEC_SERVICE_AUTH_HEADER`, `EXEC_MAX_CONCURRENT`, `EXEC_MAX_PER_USER`, `EXEC_ALLOW_INSECURE` | See `deploy/judge0/README.md` | Optional |
-| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_API_BASE` | Cloud AI provider (server-side only) | Only for Cloud AI |
-| `IDE_AI_DAILY_LIMIT` | Cloud AI requests per user per day (default 100) | Optional |
-| `NEXT_PUBLIC_PYODIDE_BASE_URL` | Alternate Pyodide location | Optional |
-
-## Execution service (Judge0)
-
-Deploy and operate it with `deploy/judge0/` (docker-compose, hardened `judge0.conf`, TLS proxy, README). Endpoints in this app:
-
-- `POST /api/ide/execute` (signed in): `{language, entry, files:[{path,content}], stdin?, args?, compilerOptions?}`, answered as an SSE stream (`status` queued/running, then `result` or `error`). Typed results carry outcome (`success`, `compile_error`, `runtime_error`, `timeout`, `memory_limit`, `output_limit`), stdout, stderr, compiler output, exit code/signal, time, memory and notes. Errors carry a code (`unconfigured`, `unavailable`, `unauthorized`, `queue_timeout`, `busy`, `rate_limited`, ...).
-- `GET /api/ide/health` (public, cached 15 s): 200 with `enabled:true` only when the service really answered. 503 otherwise, including `unconfigured`.
-- `GET /api/ide/languages` (signed in): per-language availability read live from the provider (language ids are never hardcoded; the newest matching version is chosen).
-
-Multi-file projects: the entry goes as `source_code`, other files as Judge0 `additional_files` (a ZIP unpacked next to the program), and other sources of C/C++/Java/Go are added to the compile command. Files are never concatenated. Java must use class `Main`.
+- Preview and runtime frames use `sandbox="allow-scripts"` (preview also `allow-modals`) **without** `allow-same-origin`: an opaque origin, so no cookies, storage, tokens or DOM access to the app.
+- Runtime frames carry a CSP: `default-src 'none'`, scripts and `connect-src` only from the runtime origin, so user code cannot make requests to other hosts. The preview CSP allows https resources for pages that load libraries.
+- Messages from frames are validated (source, nonce, type, size caps) and treated as text; nothing is evaluated in the parent.
+- Limits: 20 s run time, 90 s compile time (C/C++), 200k characters of output shown, 1 MB per file, 3 MB and 200 files per run, 256 MiB memory for compiled programs. WebAssembly cannot be interrupted in place, so **Stop and timeouts destroy the frame and its worker**; the next run restarts from the browser cache.
+- Not enforced: a program can still burn CPU inside its time limit, and a browser that shares a thread between frames may stutter. Code runs with the user's own privileges in their own browser.
 
 ## AI assistant
 
@@ -69,15 +86,27 @@ Ten actions (Explain Code, Find Bugs, Fix This Error, Optimize, Generate Code, E
 
 Conversation history is **off by default**. If enabled it is saved in this browser only, keyed by account, and deleted when switched off.
 
+## Deployment (Vercel)
+
+1. `npm install` runs `scripts/prepare-ide-runtime.mjs` (postinstall), which copies the runtimes from npm packages into `public/ide-runtime/` (git-ignored, ~123 MB with the compiler). `vercel build` runs it too.
+2. No environment variables are needed for execution. Optional: `NEXT_PUBLIC_IDE_RUNTIME_BASE_URL` to serve the runtime files from another host (must send `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`); `IDE_SKIP_CLANG=1` at build time to leave out the 104 MB compiler (C and C++ then fail to start with a clear init error).
+3. **Size warning**: the largest single file is `clang/llvm.core.wasm` (74 MB); the compiler directory is 100 MB. Vercel's documented static file limits (100 MB on Hobby, 1 GB on Pro per deployment, as found in its docs) were **not** exercised here: no deployment was made from this environment. If a deployment is rejected, set `IDE_SKIP_CLANG=1` or host the files elsewhere with `NEXT_PUBLIC_IDE_RUNTIME_BASE_URL` (any static host with CORS, e.g. an object store behind a CDN). Whether Vercel compresses `.wasm` was not verified; measured gzip sizes are ~27 MB for the compiler.
+4. After deploying, run one Hello World per language in the IDE.
+
 ## Known limitations
 
-- TypeScript is not type-checked.
-- Python: stdin comes from the Input tab (not interactive); extra packages need network access to Pyodide's package index, which the sandbox CSP blocks, so only the standard library is supported out of the box.
-- Infinite loops: Python is hard-stopped after 20 s or on Stop. Browser JS stops on Stop; a loop in the preview is isolated from the app in Chrome (verified), but other browsers may share a thread with the page.
+- TypeScript and TSX are not type-checked.
+- stdin is passed up front from the Input tab; programs are not interactive (a prompt without a newline appears when the run ends or the next newline is printed).
+- Python: only the standard library and packages bundled with Pyodide; the sandbox CSP blocks the package index.
+- C/C++: no threads, sockets or real file system; 256 MiB memory; C++ exceptions unsupported; first use downloads ~27 MB (compressed).
+- Lua: in-memory file system only.
+- React: only `react` / `react-dom` 18 and project files can be imported; React 19 features are not available in the preview.
+- Browser support: tested only in Chrome (headless). The runtimes need WebAssembly, Web Workers and dynamic `import()` in workers (current Chrome, Edge, Firefox 114+, Safari 15+ per the standards); Firefox and Safari were **not** tested.
+- Infinite loops are killed by the time limit or Stop in Python, Lua, C and C++ (tested). A JavaScript loop in the preview is isolated from the app in Chrome (tested for isolation); other browsers may share a thread.
 - The in-memory file system does not persist across reloads (pre-existing).
 - Local AI quality depends on the small model chosen; always review suggestions.
-- Judge0 itself needs a privileged-Docker host (or a hosted Judge0) that Errorless must provide; this repo does not provision it. Until `/api/ide/health` reports `enabled:true`, compiled languages are refused with an explanation.
-- Judge0 reports compile and run as one finished result, so the terminal prints the compile and run phases from that result rather than live. Stop cancels the wait and deletes the submission; the sandbox job itself ends at its wall limit.
-- Limits (rate, concurrency, health cache) are per Next.js instance.
-- The execution path was tested against a protocol-faithful fake Judge0 (no Docker or network in the build sandbox), not a real compiler. Do a hello-world run per language after deploying.
-- WebLLM generation could not be exercised in the build sandbox (no GPU/network); it is covered by interface tests with fakes, and the Python/JS/HTML/CSS/TS runtimes and the chat UI were exercised in real Chrome.
+- WebLLM generation could not be exercised in the build sandbox (no GPU/network); it is covered by interface tests with fakes.
+
+## Tests
+
+`npm test` (171 unit tests: registry, router, React bundler, protocol, worker sources, preview, AI) and a headless-Chrome run of the production build that executed 32 checks: HTML, CSS, JS, TS (+ syntax error), JS runtime error, React TSX multi-file with a click, an unavailable npm import, Python multi-file with input and an exception, SQL (+ error), Lua with input, C++ multi-file with stdin/stderr and separate compile/run times, a C syntax error (Problems entry), a C trap, a non-zero exit code, scanf, a C++ exception error, Stop on an infinite C loop, time-limit kills for C, Python and Lua loops, large output, an unsupported language, a non-code file, and the status list. That browser script is not committed. Not tested: Firefox/Safari, a real Vercel deployment, mobile browsers.

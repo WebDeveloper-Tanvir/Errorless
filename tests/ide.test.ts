@@ -17,10 +17,12 @@ test("language: each supported extension maps to its own runtime", () => {
   assert.equal(rt("script.js"), "browser-js")
   assert.equal(rt("main.ts"), "browser-ts")
   assert.equal(rt("app.py"), "python")
-  assert.equal(rt("main.c"), "remote")
-  assert.equal(rt("main.cpp"), "remote")
-  assert.equal(rt("Main.java"), "remote")
-  assert.equal(detectLanguage("main.cpp").remote, "cpp")
+  assert.equal(rt("main.c"), "clang")
+  assert.equal(rt("main.cpp"), "clang")
+  assert.equal(rt("query.sql"), "sqlite")
+  assert.equal(rt("a.lua"), "lua")
+  assert.equal(rt("App.tsx"), "browser-react")
+  assert.equal(rt("Main.java"), "unsupported", "no verified browser runtime for Java")
 })
 
 test("language: unknown or non-runnable files say so instead of running", () => {
@@ -29,8 +31,8 @@ test("language: unknown or non-runnable files say so instead of running", () => 
   assert.equal(detectLanguage("notes.md").runtime, "none")
   assert.ok(cannotRunReason("notes.md").includes("nothing to execute"))
   assert.ok(cannotRunReason("main.xyz").includes("no runtime"))
-  assert.equal(cannotRunReason("main.go"), "", "Go runs on the execution service")
-  assert.ok(cannotRunReason("App.jsx").includes("JSX"))
+  assert.ok(cannotRunReason("main.go").includes("cannot run here"), "Go has no browser runtime and says so")
+  assert.equal(cannotRunReason("App.jsx"), "", "JSX runs with React 18 in the browser")
   assert.equal(cannotRunReason("app.py"), "")
   assert.equal(cannotRunReason("index.html"), "")
 })
@@ -147,8 +149,8 @@ test("typescript: strips types and reports syntax errors with line numbers", () 
 })
 
 // ── python protocol ─────────────────────────────────────────────────────────
-import { cleanTraceback, parseFrameMessage, PYTHON_SOURCE } from "../lib/ide/python-protocol.ts"
-import { pythonFrameHtml } from "../lib/ide/python-frame.ts"
+import { cleanTraceback, parseFrameMessage, SANDBOX_SOURCE } from "../lib/ide/sandbox/protocol.ts"
+import { frameHtml } from "../lib/ide/sandbox/frame.ts"
 
 test("python: tracebacks keep the user's frames and drop Pyodide internals", () => {
   const raw = `Traceback (most recent call last):
@@ -174,7 +176,7 @@ test("python: syntax errors keep their caret lines and report the line", () => {
 })
 
 test("python: frame messages need the right source and nonce, and are size-capped", () => {
-  const ok = { source: PYTHON_SOURCE, nonce: "n1", type: "stdout", id: 3, text: "hi" }
+  const ok = { source: SANDBOX_SOURCE, nonce: "n1", type: "stdout", id: 3, text: "hi" }
   assert.deepEqual(parseFrameMessage(ok, "n1"), { type: "stdout", id: 3, text: "hi" })
   assert.equal(parseFrameMessage({ ...ok, nonce: "other" }, "n1"), null)
   assert.equal(parseFrameMessage({ ...ok, source: "evil" }, "n1"), null)
@@ -184,11 +186,11 @@ test("python: frame messages need the right source and nonce, and are size-cappe
 })
 
 test("python: the sandbox frame is locked down", () => {
-  const html = pythonFrameHtml({ nonce: "N", parentOrigin: "https://app.test", baseUrl: "https://app.test/ide-runtime/pyodide/" })
+  const html = frameHtml({ nonce: "N", parentOrigin: "https://app.test", baseUrl: "https://app.test/ide-runtime/", workerSource: "self.onmessage=function(){}" })
   assert.ok(html.includes("default-src 'none'") && html.includes("connect-src https://app.test") && !html.includes("connect-src https:;"), "network limited to the runtime origin")
   assert.ok(!/localStorage|document\.cookie/.test(html))
   assert.ok(html.includes('"https://app.test"') && !html.includes('postMessage(m,"*")'))
-  const src = readFileSync(new URL("../lib/ide/python-runner.ts", import.meta.url), "utf8")
+  const src = readFileSync(new URL("../lib/ide/sandbox/runner.ts", import.meta.url), "utf8")
   assert.ok(src.includes('"sandbox", "allow-scripts"') && !src.includes("allow-same-origin"))
 })
 

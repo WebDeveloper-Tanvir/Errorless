@@ -27,4 +27,3 @@ yarn-error.log*
 next-env.d.ts
 # IDE browser runtimes copied by scripts/prepare-ide-runtime.mjs
 /public/ide-runtime/
-deploy/judge0/judge0.conf

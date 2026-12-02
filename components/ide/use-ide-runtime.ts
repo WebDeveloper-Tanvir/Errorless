@@ -1,29 +1,50 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { cannotRunReason, detectLanguage, LANGUAGES, remoteLanguage } from "@/lib/ide/language"
-import { collectProjectFiles, errorTitle, formatResult, streamExecute } from "@/lib/ide/exec/client"
-import type { HealthReport, LanguageStatus } from "@/lib/ide/exec/types"
+import { AVAILABILITY_LABEL, LANGUAGES, languageByKey } from "@/lib/ide/language"
 import { buildPreview, flattenProject, type ProjectFile, type TreeNode } from "@/lib/ide/project"
 import { parseBridgeMessage } from "@/lib/ide/preview-protocol"
 import { transpileTs } from "@/lib/ide/typescript"
-import { PythonRunner } from "@/lib/ide/python-runner"
-import { cleanTraceback } from "@/lib/ide/python-protocol"
+import { buildReactPage, transpileReachable } from "@/lib/ide/react"
+import { SandboxRunner, type RunOutcome } from "@/lib/ide/sandbox/runner"
+import { cleanTraceback } from "@/lib/ide/sandbox/protocol"
+import { PYTHON_WORKER_SOURCE } from "@/lib/ide/sandbox/workers/python"
+import { CLANG_WORKER_SOURCE } from "@/lib/ide/sandbox/workers/clang"
+import { SQL_WORKER_SOURCE } from "@/lib/ide/sandbox/workers/sql"
+import { LUA_WORKER_SOURCE } from "@/lib/ide/sandbox/workers/lua"
+import { parseCompilerOptions, planRun, type RunPlan } from "@/lib/ide/router"
 import type { EventKind, RunProblem, RuntimeEvent } from "@/lib/ide/events"
 
 const MAX_EVENTS = 2000
 const PAGE_TIMEOUT_MS = 15_000
+/** Where the self-hosted runtimes live. Override to serve the (large) compiler from another host with CORS enabled. */
+const RUNTIME_BASE = process.env.NEXT_PUBLIC_IDE_RUNTIME_BASE_URL || "/ide-runtime/"
 const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
+const mb = (n: number) => (n / 1_000_000).toFixed(1)
 
 export interface PreviewState { html: string; key: number; label: string }
 export interface RunInput { stdin: string; args: string; compilerOptions: string; /** Manual language choice; empty = detect from the file extension. */ language: string }
-export type ExecAvailability = { state: "unknown" } | { state: "ready"; health: Omit<HealthReport, "warnings"> & { warnings: number }; languages: LanguageStatus[] } | { state: "off"; message: string }
 interface Waiter { nonce: string; errors: number; settle: (r: { errors: number; stopped?: boolean; timedOut?: boolean }) => void; timer: ReturnType<typeof setTimeout> }
+type SandboxKind = "python" | "clang" | "sqlite" | "lua"
+
+const RUNNER_CONFIG: Record<SandboxKind, ConstructorParameters<typeof SandboxRunner>[0]> = {
+  python: { label: "Python", workerSource: PYTHON_WORKER_SOURCE, baseUrl: RUNTIME_BASE, runTimeoutMs: 20_000, formatError: (m) => cleanTraceback(m) },
+  clang: { label: "C/C++", workerSource: CLANG_WORKER_SOURCE, baseUrl: RUNTIME_BASE, compileTimeoutMs: 90_000, runTimeoutMs: 20_000, initTimeoutMs: 300_000 },
+  sqlite: { label: "SQL", workerSource: SQL_WORKER_SOURCE, baseUrl: RUNTIME_BASE, runTimeoutMs: 20_000 },
+  lua: { label: "Lua", workerSource: LUA_WORKER_SOURCE, baseUrl: RUNTIME_BASE, runTimeoutMs: 20_000 },
+}
+
+let reactLibs: Promise<{ react: string; dom: string }> | null = null
+const loadReactLibs = () =>
+  (reactLibs ??= Promise.all([fetch(`${RUNTIME_BASE}react/react.production.min.js`), fetch(`${RUNTIME_BASE}react/react-dom.production.min.js`)]).then(async ([a, b]) => {
+    if (!a.ok || !b.ok) throw new Error("The React runtime files are not deployed (run the build step that copies them: npm run prepare:ide).")
+    return { react: await a.text(), dom: await b.text() }
+  }).catch((e) => { reactLibs = null; throw e }))
 
 /**
  * Owns everything about running code: the shared log (Terminal, Output and Debug tabs read it),
- * Problems, the preview document, and the Python runner. Content is always read from the file tree at
- * run time, so unsaved editor changes are what runs.
+ * Problems, the preview document, and the in-browser runtimes. Content is always read from the file
+ * tree at run time, so unsaved editor changes are what runs. Every language runs in the browser.
  */
 export function useIdeRuntime(getTree: () => TreeNode[]) {
   const [events, setEvents] = useState<RuntimeEvent[]>([])
@@ -35,35 +56,15 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
   const seq = useRef(0)
   const waiter = useRef<Waiter | null>(null)
   const currentNonce = useRef("")
-  const python = useRef<PythonRunner | null>(null)
+  const runners = useRef<Partial<Record<SandboxKind, SandboxRunner>>>({})
   const lastRun = useRef<string | null>(null)
   const runToken = useRef(0)
   const pendingFile = useRef<{ file: string; lineOffset: number }>({ file: "", lineOffset: 0 })
-  const abort = useRef<AbortController | null>(null)
   const [input, setInput] = useState<RunInput>({ stdin: "", args: "", compilerOptions: "", language: "" })
   const inputRef = useRef(input)
   inputRef.current = input
-  const [exec, setExec] = useState<ExecAvailability>({ state: "unknown" })
-  const execCheckedAt = useRef(0)
 
-  /** Asks the server whether the execution service is really up (health check) and which languages it lists. */
-  const checkExec = useCallback(async (force = false): Promise<ExecAvailability> => {
-    if (!force && execCheckedAt.current && Date.now() - execCheckedAt.current < 30_000) return execRef.current
-    execCheckedAt.current = Date.now()
-    let next: ExecAvailability
-    try {
-      const r = await fetch("/api/ide/languages", { cache: "no-store" })
-      const j = await r.json().catch(() => null)
-      if (r.status === 401 || (r.status === 404 && !j)) next = { state: "off", message: "Sign in to run compiled languages." }
-      else if (j?.execution?.enabled) next = { state: "ready", health: j.execution, languages: j.languages ?? [] }
-      else next = { state: "off", message: j?.execution?.message ?? "The execution service is not available." }
-    } catch { next = { state: "off", message: "Could not reach the execution service." } }
-    execRef.current = next
-    setExec(next)
-    return next
-  }, [])
-  const execRef = useRef<ExecAvailability>({ state: "unknown" })
-  useEffect(() => { void checkExec(true) }, [checkExec])
+  const getRunner = (kind: SandboxKind) => (runners.current[kind] ??= new SandboxRunner({ ...RUNNER_CONFIG[kind] }))
 
   const add = useCallback((kind: EventKind, text: string) => {
     setEvents((p) => [...p.slice(-(MAX_EVENTS - 1)), { id: ++seq.current, kind, text, at: Date.now() }])
@@ -97,7 +98,7 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
     return () => window.removeEventListener("message", onMessage)
   }, [add, addProblem])
 
-  useEffect(() => () => { python.current?.dispose() }, [])
+  useEffect(() => () => { Object.values(runners.current).forEach((r) => r?.dispose()) }, [])
 
   const settleWaiter = (r: { stopped?: boolean }) => {
     const w = waiter.current
@@ -112,32 +113,114 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
     if (ms !== undefined) add("system", `Finished in ${ms} ms`)
   }, [add])
 
-  /** Render `entry` in the sandboxed preview and wait for the page to finish loading. */
+  /** Show an already-built page in the sandboxed preview and wait for it to finish loading. */
+  const showPage = useCallback(async (built: { html: string; page: string; lineOffset?: number }, n: string, entryPath: string) => {
+    currentNonce.current = n
+    pendingFile.current = { file: entryPath, lineOffset: built.lineOffset ?? -1 }
+    const result = new Promise<{ errors: number; stopped?: boolean; timedOut?: boolean }>((settle) => {
+      const timer = setTimeout(() => { waiter.current = null; settle({ errors: 0, timedOut: true }) }, PAGE_TIMEOUT_MS)
+      waiter.current = { nonce: n, errors: 0, settle, timer }
+    })
+    setPreview((p) => ({ html: built.html, key: (p?.key ?? 0) + 1, label: built.page }))
+    return result
+  }, [])
+
+  /** Render `entry` (HTML, CSS, JS or TS) in the sandboxed preview. */
   const renderPreview = useCallback(async (files: ProjectFile[], entry: ProjectFile, compiled: Record<string, string>) => {
     const n = nonce()
     const built = buildPreview({ files, entry, nonce: n, parentOrigin: window.location.origin, compiled })
     built.notes.forEach((t) => add("warn", t))
     built.missing.forEach((m) => { add("warn", `Referenced file not found: ${m}`); addProblem(built.page, `Referenced file not found: ${m}`, 0, 0, "preview", "warning") })
     if (!built.html) return { built, result: null as null }
-    currentNonce.current = n
-    pendingFile.current = { file: entry.path, lineOffset: built.lineOffset ?? -1 }
-    const result = new Promise<{ errors: number; stopped?: boolean; timedOut?: boolean }>((settle) => {
-      const timer = setTimeout(() => { waiter.current = null; settle({ errors: 0, timedOut: true }) }, PAGE_TIMEOUT_MS)
-      waiter.current = { nonce: n, errors: 0, settle, timer }
-    })
-    setPreview((p) => ({ html: built.html, key: (p?.key ?? 0) + 1, label: built.page }))
-    return { built, result: await result }
-  }, [add, addProblem])
+    return { built, result: await showPage(built, n, entry.path) }
+  }, [add, addProblem, showPage])
 
   const stop = useCallback(() => {
     runToken.current++
-    python.current?.stop()
-    abort.current?.abort()
+    Object.values(runners.current).forEach((r) => r?.stop())
     settleWaiter({ stopped: true })
     setPreview((p) => (p ? { html: "", key: p.key + 1, label: "" } : p))
     setRunning(false)
     add("system", "Execution stopped.")
   }, [add])
+
+  /** Run a file with one of the WebAssembly runtimes (Python, C/C++, SQL, Lua) and report the outcome. */
+  const runSandbox = useCallback(async (plan: RunPlan, alive: () => boolean) => {
+    const kind = plan.lang.runtime as SandboxKind
+    const { entry, lang } = plan
+    const inp = inputRef.current
+    let payload: unknown
+    if (kind === "clang") {
+      const opts = parseCompilerOptions(inp.compilerOptions)
+      if (opts.rejected.length) add("warn", `Ignored compiler option(s) that are not allowed: ${opts.rejected.join(" ")}`)
+      payload = {
+        lang: lang.compiler?.family ?? "c", std: lang.compiler?.std, files: plan.files, sources: plan.sources,
+        stdin: inp.stdin, flags: opts.flags, args: inp.args.trim() ? inp.args.trim().split(/\s+/) : [], name: entry.name.replace(/\.[^.]+$/, ""),
+      }
+    } else if (kind === "python") payload = { code: entry.content, stdin: inp.stdin, files: plan.files }
+    else if (kind === "lua") payload = { code: entry.content, name: entry.name, stdin: inp.stdin, files: plan.files }
+    else payload = { sql: entry.content }
+
+    plan.notes.forEach((t) => add("warn", t))
+    const runner = getRunner(kind)
+    if (!runner.warm && lang.download) add("system", `First use downloads the ${lang.label} runtime (${lang.download}). It is cached by your browser afterwards.`)
+    let pct = -10
+    // Runtimes stream raw chunks; the terminal shows whole lines (a partial last line is shown when the run ends).
+    const sink = (kind: "stdout" | "stderr") => {
+      let buf = ""
+      return {
+        push: (t: string) => { buf += t; const lines = buf.split("\n"); buf = lines.pop() ?? ""; lines.forEach((l) => add(kind, l)) },
+        flush: () => { if (buf) add(kind, buf); buf = "" },
+      }
+    }
+    const so = sink("stdout"), se = sink("stderr")
+    const out: RunOutcome = await runner.run(payload, {
+      onStatus: (t) => add("system", t.replace(/…$/, "...")),
+      onProgress: (label, loaded, total) => {
+        if (!total) return
+        const p = Math.min(100, Math.floor((loaded / total) * 10) * 10)
+        if (p > pct) { pct = p; add("system", `Downloading ${label}: ${mb(loaded)} / ${mb(total)} MB (${p}%)`) }
+      },
+      onPhase: (name) => add("system", name === "compile" ? `Compiling ${plan.sources.join(" ")}...` : `Running ${entry.name}...`),
+      onStdout: so.push,
+      onStderr: se.push,
+    })
+    so.flush(); se.flush()
+    if (!alive()) return
+    const times = (compileMs?: number, runMs?: number) => {
+      if (compileMs !== undefined) add("system", `Compile time: ${compileMs} ms`)
+      if (runMs !== undefined) add("system", compileMs !== undefined ? `Run time: ${runMs} ms` : `Finished in ${runMs} ms`)
+    }
+    if (out.ok) {
+      if (out.exitCode === 0) add("success", "Execution completed.")
+      else { add("error", `Program exited with code ${out.exitCode}.`); addProblem(entry.path, `Exited with code ${out.exitCode}`, 0, 0, "runtime") }
+      times(out.compileMs, out.runMs)
+      return
+    }
+    switch (out.kind) {
+      case "stopped": return // stop() already logged it
+      case "compile": {
+        out.message.split("\n").forEach((l) => add("stderr", l))
+        for (const m of out.message.matchAll(/^(.+?):(\d+):(\d+): (fatal error|error|warning): (.*)$/gm)) {
+          addProblem(m[1], m[5], Number(m[2]), Number(m[3]), "clang", m[4] === "warning" ? "warning" : "error")
+        }
+        if (/exceptions disabled|cannot use '(try|throw|catch)'/.test(out.message)) add("warn", "C++ exceptions are not supported in this browser build. Use return codes instead of try/catch/throw.")
+        add("error", "Compilation failed. The program was not run.")
+        if (out.compileMs !== undefined) add("system", `Compile time: ${out.compileMs} ms`)
+        return
+      }
+      case "exception": {
+        out.message.split("\n").forEach((l) => add("stderr", l))
+        addProblem(entry.path, out.message.trim().split("\n").pop() || "Runtime error", out.line ?? 0, 0, kind)
+        add("error", "Execution failed.")
+        times(out.compileMs, out.runMs)
+        return
+      }
+      default:
+        add("error", out.message)
+        if (out.compileMs !== undefined) add("system", `Compile time: ${out.compileMs} ms`)
+    }
+  }, [add, addProblem])
 
   const run = useCallback(async (target: string | { id: string }): Promise<void> => {
     const files = flattenProject(getTree())
@@ -154,18 +237,16 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
     const alive = () => runToken.current === token
     lastRun.current = entry.id
     setProblems([])
-    const detected = detectLanguage(entry.name)
-    const override = inputRef.current.language ? remoteLanguage(inputRef.current.language) : undefined
-    const info = override ? { ...detected, runtime: "remote" as const, remote: override.key, label: override.label } : detected
-    add("command", `run ${entry.path}${override ? ` (as ${override.label})` : ""}`)
+    const override = inputRef.current.language
+    add("command", `run ${entry.path}${override ? ` (as ${languageByKey(override)?.label ?? override})` : ""}`)
 
-    const reason = override ? "" : cannotRunReason(entry.name)
-    if (reason) { add("error", reason); return }
+    const plan = planRun(files, entry, override)
+    if (!plan.ok) { add("error", plan.reason); return }
     if (!entry.content.trim()) { add("error", `${entry.path} is empty. Nothing was executed.`); return }
 
     setRunning(true)
     try {
-      switch (info.runtime) {
+      switch (plan.lang.runtime) {
         case "html": {
           add("system", "Starting HTML preview...")
           setPreviewOpen(true)
@@ -191,7 +272,7 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
         case "browser-js":
         case "browser-ts": {
           const compiled: Record<string, string> = {}
-          const ts = info.runtime === "browser-ts"
+          const ts = plan.lang.runtime === "browser-ts"
           if (ts) {
             add("system", "Transpiling TypeScript...")
             for (const f of files.filter((x) => /\.(ts|mts)$/i.test(x.name))) {
@@ -214,71 +295,48 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
           finish(result.errors === 0, "Execution completed.", `Execution finished with ${result.errors} error(s). See Problems.`, Math.round(performance.now() - t0))
           break
         }
-        case "python": {
-          python.current ??= new PythonRunner({ baseUrl: process.env.NEXT_PUBLIC_PYODIDE_BASE_URL })
-          const out = await python.current.run(entry.content, {
-            onStatus: (t) => add("system", t.replace(/…$/, "...")),
-            onStart: () => add("system", "Executing Python..."),
-            onStdout: (t) => add("stdout", t),
-            onStderr: (t) => add("stderr", t),
-          }, inputRef.current.stdin)
-          if (!alive()) return
-          if (out.ok) finish(true, "Execution completed.", "", out.ms)
-          else if (out.kind === "exception") {
-            const c = cleanTraceback(out.message)
-            c.text.split("\n").forEach((l) => add("stderr", l))
-            addProblem(entry.path, c.text.split("\n").pop() || "Python error", c.line ?? 0, 0, "python")
-            finish(false, "", "Execution failed.", out.ms)
-          } else if (out.kind === "stopped") { /* stop() already logged it */ }
-          else finish(false, "", out.message)
-          break
-        }
-        case "remote": {
-          const avail = await checkExec()
-          if (!alive()) return
-          if (avail.state !== "ready") {
-            add("error", `✗ Cannot run ${info.label}: ${avail.state === "off" ? avail.message : "the execution service status is unknown."}`)
-            if (avail.state === "off" && !/Sign in/.test(avail.message)) add("system", "Compiled languages need the Errorless execution service. See docs/IDE.md (Deployment) for how to enable it.")
-            break
+        case "browser-react": {
+          add("system", "Transpiling JSX/TSX...")
+          const { compiled, failures } = await transpileReachable(files, entry, (f) => transpileTs(f.content, f.name, { module: "commonjs", jsx: true }))
+          if (failures.length) {
+            failures.forEach((d) => { add("error", `${d.file}:${d.line}:${d.col} ${d.message}`); addProblem(d.file, d.message, d.line, d.col, "typescript") })
+            add("error", "JSX/TSX could not be transpiled. Nothing was executed.")
+            return
           }
-          const listed = avail.languages.find((l) => l.key === info.remote)
-          if (!listed?.available) { add("error", `✗ ${info.label} is not installed on this execution service.`); break }
-          const { files: sent, entry: sentEntry, skipped } = collectProjectFiles(files.map((f) => ({ path: f.path, content: f.content })), entry.path)
-          skipped.forEach((p) => add("warn", `Not sent (too large, too many files, or unsupported name): ${p}`))
-          const inp = inputRef.current
-          abort.current = new AbortController()
+          if (!alive()) return
+          let libs: { react: string; dom: string }
+          try { libs = await loadReactLibs() } catch (e) { add("error", e instanceof Error ? e.message : "The React runtime could not be loaded."); return }
+          if (!alive()) return
+          add("system", "Rendering with React 18...")
+          setPreviewOpen(true)
+          const n = nonce()
+          const built = buildReactPage({ files, entry, compiled, reactJs: libs.react, reactDomJs: libs.dom, nonce: n, parentOrigin: window.location.origin })
           const t0 = performance.now()
-          const outcome = await streamExecute(
-            { language: info.remote!, entry: sentEntry, files: sent, stdin: inp.stdin || undefined, args: inp.args.trim() || undefined, compilerOptions: inp.compilerOptions.trim() || undefined },
-            { signal: abort.current.signal, onStatus: (st) => { if (alive()) add("system", st === "queued" ? "> Submitted to the execution service..." : "> Running in the sandbox...") } },
-          )
+          const result = await showPage(built, n, entry.path)
           if (!alive()) return
-          if (!outcome.ok) {
-            if (outcome.error.code === "cancelled") break
-            add("error", `✗ ${errorTitle(outcome.error)}`)
-            add("stderr", outcome.error.message)
-            if (outcome.error.retryable) add("system", "This is usually temporary. Try again.")
-            if (outcome.error.code === "unconfigured" || outcome.error.code === "unavailable") void checkExec(true)
-            break
-          }
-          const r = outcome.result
-          formatResult(r, entry.name).forEach((l) => add(l.kind, l.text))
-          if (r.outcome === "compile_error") addProblem(entry.path, "Compilation failed", 0, 0, "compiler")
-          else if (r.outcome !== "success") addProblem(entry.path, r.message ?? `Program ended: ${r.status.description}`, 0, 0, "runtime")
-          add("system", `Round trip: ${Math.round(performance.now() - t0)} ms`)
+          if (result.timedOut) { add("error", `The page did not finish loading within ${PAGE_TIMEOUT_MS / 1000}s. Use Stop if it is stuck.`); break }
+          finish(result.errors === 0, "Rendered.", `Rendered with ${result.errors} error(s). See Problems.`, Math.round(performance.now() - t0))
           break
         }
+        case "python":
+        case "clang":
+        case "sqlite":
+        case "lua":
+          await runSandbox(plan, alive)
+          break
+        default:
+          add("error", `${plan.lang.label} has no runtime.`)
       }
     } catch (err) {
       add("error", err instanceof Error ? err.message : "Unexpected error while running.")
     } finally {
       if (alive()) setRunning(false)
     }
-  }, [getTree, running, stop, add, addProblem, renderPreview, finish, checkExec])
+  }, [getTree, running, stop, add, addProblem, renderPreview, showPage, finish, runSandbox])
 
   const refresh = useCallback(() => { if (lastRun.current) void run({ id: lastRun.current }) }, [run])
 
-  /** Terminal commands. Only what is real: help, clear, run. */
+  /** Terminal commands. Only what is real: help, clear, run, languages. */
   const command = useCallback((raw: string, clearTerminal: () => void) => {
     const cmd = raw.trim()
     if (!cmd) return
@@ -292,19 +350,17 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
     }
     add("command", cmd)
     if (name === "languages") {
-      void checkExec(true).then((a) => {
-        const browser = LANGUAGES.filter((l) => l.provider === "browser").map((l) => l.label)
-        add("stdout", `In your browser: ${browser.join(", ")}`)
-        if (a.state !== "ready") { add("warn", `Execution service: not available (${a.state === "off" ? a.message : "unknown"}).`); return }
-        const ok = a.languages.filter((l) => l.provider === "judge0" && l.available)
-        const no = a.languages.filter((l) => l.provider === "judge0" && !l.available)
-        add("stdout", `On the execution service (${ok.length}): ${ok.map((l) => l.label).join(", ") || "none"}`)
-        if (no.length) add("warn", `Not installed on this service: ${no.map((l) => l.label).join(", ")}`)
-      })
+      for (const status of ["full", "partial", "experimental"] as const) {
+        const list = LANGUAGES.filter((l) => l.availability === status && l.runtime !== "none")
+        if (list.length) add("stdout", `${AVAILABILITY_LABEL[status]}: ${list.map((l) => l.label).join(", ")}`)
+      }
+      const un = LANGUAGES.filter((l) => l.availability === "unavailable" && l.runtime === "unsupported")
+      add("warn", `Unavailable in the browser (no verified runtime): ${un.map((l) => l.label).join(", ")}`)
+      add("stdout", "Everything runs in your browser; nothing is sent to a server. See the language list in the Input tab for each language's limits.")
       return
     }
     if (name === "help") {
-      ;["Commands:", "  run <file>   run a file (HTML, CSS, JS, TS, Python in your browser; C, C++, Java, Go, Rust and more on the execution service)", "  run          run the active file", "  languages    list languages available right now", "  clear        clear the terminal", "  help         show this message", "Program input, arguments and compiler options are set in the Input tab.", "This is not a shell: npm, git, pip and other system commands are not available here."].forEach((l) => add("stdout", l))
+      ;["Commands:", "  run <file>   run a file (HTML, CSS, JavaScript, TypeScript, JSX/TSX, Python, SQL, Lua, C, C++)", "  run          run the active file", "  languages    list languages and how well each is supported", "  clear        clear the terminal", "  help         show this message", "Program input and compiler options are set in the Input tab.", "This is not a shell: npm, git, pip and other system commands are not available here."].forEach((l) => add("stdout", l))
       return
     }
     add("error", `'${name}' is not supported. This terminal is not a shell and cannot run system commands. Type help.`)
@@ -312,5 +368,5 @@ export function useIdeRuntime(getTree: () => TreeNode[]) {
 
   const setActive = useCallback((id: string | null) => { if (id) lastRun.current = id }, [])
 
-  return { events, problems, running, preview, previewOpen, setPreviewOpen, iframeRef, run, stop, refresh, command, setActive, log: add, clearProblems: () => setProblems([]), input, setInput, exec, refreshExec: () => checkExec(true) }
+  return { events, problems, running, preview, previewOpen, setPreviewOpen, iframeRef, run, stop, refresh, command, setActive, log: add, clearProblems: () => setProblems([]), input, setInput }
 }

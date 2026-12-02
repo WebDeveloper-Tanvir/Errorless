@@ -7,7 +7,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { terminalText, type EventKind, type RunProblem, type RuntimeEvent } from "@/lib/ide/events"
 
-import type { ExecAvailability, RunInput } from "./use-ide-runtime"
+import { AVAILABILITY_LABEL, LANGUAGES } from "@/lib/ide/language"
+import type { RunInput } from "./use-ide-runtime"
 
 export type PanelTab = "problems" | "output" | "debug" | "terminal" | "input"
 
@@ -20,7 +21,6 @@ interface BottomPanelProps {
   onStop?: () => void
   input?: RunInput
   onInputChange?: (i: RunInput) => void
-  exec?: ExecAvailability
 }
 
 const COLORS: Record<EventKind, string> = {
@@ -44,7 +44,7 @@ const TABS: { id: PanelTab; label: string; icon: React.ReactNode }[] = [
 const clock = (t: number) => new Date(t).toLocaleTimeString("en-US", { hour12: false })
 
 /** Bottom dock. It only DISPLAYS the run log owned by useIdeRuntime; it executes nothing itself. */
-export function BottomPanel({ events, problems, running, onCommand, onClearProblems, onStop, input, onInputChange, exec }: BottomPanelProps) {
+export function BottomPanel({ events, problems, running, onCommand, onClearProblems, onStop, input, onInputChange }: BottomPanelProps) {
   const [activeTab, setActiveTab] = useState<PanelTab>("terminal")
   const [collapsed, setCollapsed] = useState(false)
   const [height, setHeight] = useState(220)
@@ -158,12 +158,12 @@ export function BottomPanel({ events, problems, running, onCommand, onClearProbl
               </label>
               <div className="grid gap-3 content-start">
                 <label className="grid gap-1">
-                  <span className="text-[rgba(200,225,255,0.6)]">Command-line arguments</span>
-                  <input value={input.args} maxLength={512} onChange={(e) => onInputChange({ ...input, args: e.target.value })} aria-label="Command-line arguments" placeholder="arg1 arg2"
+                  <span className="text-[rgba(200,225,255,0.6)]">Command-line arguments (C/C++)</span>
+                  <input value={input.args} maxLength={512} onChange={(e) => onInputChange({ ...input, args: e.target.value })} aria-label="Command-line arguments (C/C++)" placeholder="arg1 arg2"
                     className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded px-2 py-1.5 font-mono text-gray-200 outline-none" />
                 </label>
                 <label className="grid gap-1">
-                  <span className="text-[rgba(200,225,255,0.6)]">Compiler options (compiled languages)</span>
+                  <span className="text-[rgba(200,225,255,0.6)]">Compiler options (C/C++: -O0..-O3, -std=, -W…, -D…)</span>
                   <input value={input.compilerOptions} maxLength={256} onChange={(e) => onInputChange({ ...input, compilerOptions: e.target.value })} aria-label="Compiler options" placeholder="-O2 -std=c++17"
                     className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded px-2 py-1.5 font-mono text-gray-200 outline-none" />
                 </label>
@@ -172,14 +172,26 @@ export function BottomPanel({ events, problems, running, onCommand, onClearProbl
                   <select value={input.language} onChange={(e) => onInputChange({ ...input, language: e.target.value })} aria-label="Language override"
                     className="bg-black/30 border border-[rgba(0,207,255,0.15)] rounded px-2 py-1.5 text-gray-200 outline-none">
                     <option value="">Auto-detect from file extension</option>
-                    {exec?.state === "ready" && exec.languages.filter((l) => l.provider === "judge0").map((l) => (
-                      <option key={l.key} value={l.key} disabled={!l.available}>{l.label}{l.available ? "" : " (not installed)"}</option>
+                    {LANGUAGES.filter((l) => l.runtime !== "none").map((l) => (
+                      <option key={l.key} value={l.key} disabled={l.availability === "unavailable"}>{l.label} — {AVAILABILITY_LABEL[l.availability]}</option>
                     ))}
                   </select>
                 </label>
-                <p className="text-[rgba(200,225,255,0.45)]">
-                  {exec?.state === "ready" ? "Compiled languages run on the Errorless execution service." : exec?.state === "off" ? `Execution service unavailable: ${exec.message}` : "Checking the execution service…"}
-                </p>
+                <details className="text-[rgba(200,225,255,0.6)]" data-testid="language-status">
+                  <summary className="cursor-pointer text-[rgba(200,225,255,0.8)]">Language support and limits</summary>
+                  <ul className="mt-2 grid gap-2 max-h-40 overflow-y-auto pr-1">
+                    {LANGUAGES.filter((l) => l.runtime !== "none").map((l) => (
+                      <li key={l.key}>
+                        <span className="text-gray-200">{l.label}</span>{" "}
+                        <span className={l.availability === "full" ? "text-green-400" : l.availability === "unavailable" ? "text-red-400" : "text-yellow-400"}>{AVAILABILITY_LABEL[l.availability]}</span>
+                        {l.provider && <span className="text-[rgba(200,225,255,0.4)]"> · {l.provider}</span>}
+                        {l.download && <span className="text-[rgba(200,225,255,0.4)]"> · download {l.download}</span>}
+                        {l.limitations.map((t, i) => <div key={i} className="text-[rgba(200,225,255,0.45)]">– {t}</div>)}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+                <p className="text-[rgba(200,225,255,0.45)]">Everything runs inside your browser. Nothing is sent to a server.</p>
               </div>
             </div>
           )}
