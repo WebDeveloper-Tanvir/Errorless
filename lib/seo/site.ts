@@ -3,6 +3,9 @@
 export const SITE_NAME = "Errorless"
 /** Override per environment (preview/staging) with NEXT_PUBLIC_SITE_URL. No trailing slash. */
 export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://errorless.dev").replace(/\/+$/, "")
+/** Site-ownership tokens from Google Search Console and Bing Webmaster Tools. Empty means no tag is rendered. */
+export const GOOGLE_SITE_VERIFICATION = process.env.GOOGLE_SITE_VERIFICATION || ""
+export const BING_SITE_VERIFICATION = process.env.BING_SITE_VERIFICATION || ""
 export const SITE_TAGLINE = "AI debugging for developers"
 export const DEFAULT_DESCRIPTION =
   "Paste an error message or stack trace and get the likely root cause, the evidence for it, and the smallest safe fix. Free pattern-based explanations; AI analysis with Dev Mode."

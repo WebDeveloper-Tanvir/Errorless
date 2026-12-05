@@ -5,7 +5,7 @@ import { Analytics } from "@vercel/analytics/next"
 import { ClerkClientProvider } from "@/components/clerk-provider"
 import { AnalyticsEvents } from "@/components/analytics-events"
 import { ReferralTracker } from "@/components/growth/referral-tracker"
-import { DEFAULT_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/seo/site"
+import { BING_SITE_VERIFICATION, DEFAULT_DESCRIPTION, GOOGLE_SITE_VERIFICATION, SITE_NAME, SITE_URL } from "@/lib/seo/site"
 import "./globals.css"
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" })
@@ -41,6 +41,11 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
     googleBot: { index: true, follow: true, "max-video-preview": -1, "max-image-preview": "large", "max-snippet": -1 },
+  },
+  // Search engine ownership tags; rendered only when the matching env var is set.
+  verification: {
+    ...(GOOGLE_SITE_VERIFICATION ? { google: GOOGLE_SITE_VERIFICATION } : {}),
+    ...(BING_SITE_VERIFICATION ? { other: { "msvalidate.01": BING_SITE_VERIFICATION } } : {}),
   },
   openGraph: { type: "website", locale: "en_US", siteName: SITE_NAME },
   twitter: { card: "summary_large_image" },

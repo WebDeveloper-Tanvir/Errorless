@@ -23,6 +23,7 @@ const isPublicRoute = createRouteMatcher([
   "/api/growth/feedback",    // guest helpful / not helpful
   "/sitemap.xml",            // crawlers must reach these without a session
   "/robots.txt",
+  "/llms.txt",
   "/opengraph-image(.*)",
   "/twitter-image(.*)",
   "/learn(.*)",
