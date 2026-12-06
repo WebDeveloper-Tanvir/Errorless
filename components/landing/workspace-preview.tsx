@@ -151,7 +151,7 @@ export function WorkspacePreview({ className, height = 340 }: WorkspacePreviewPr
               onClick={() => setActive(i)}
               onKeyDown={(e) => onTabKey(e, i)}
               className={cn(
-                "shrink-0 rounded-md px-3 py-1.5 font-mono text-xs transition-colors",
+                "inline-flex min-h-10 shrink-0 items-center rounded-md px-3 py-1.5 font-mono text-xs transition-colors sm:min-h-0",
                 active === i
                   ? "bg-background text-foreground ring-1 ring-border"
                   : "text-muted-foreground hover:text-foreground",
@@ -165,7 +165,7 @@ export function WorkspacePreview({ className, height = 340 }: WorkspacePreviewPr
           type="button"
           onClick={() => setCodes((c) => c.map((v, i) => (i === active ? SAMPLES[i].code : v)))}
           disabled={!isEdited}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+          className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs sm:min-h-0 sm:min-w-0 text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
         >
           <RotateCcw className="size-3.5" aria-hidden />
           <span className="hidden sm:inline">Reset</span>

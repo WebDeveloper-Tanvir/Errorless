@@ -29,7 +29,7 @@ export function PreviewPane({ preview, open, running, iframeRef, onClose, onRefr
 
   return (
     <div
-      className={`${open ? "flex" : "hidden"} flex-col min-w-0 ${full ? "fixed inset-0 z-50" : "w-[38%] min-w-[300px] max-w-[640px] shrink-0"}`}
+      className={`${open ? "flex" : "hidden"} flex-col min-w-0 ${full ? "fixed inset-0 z-50" : "fixed inset-0 z-50 md:static md:z-auto md:w-[38%] md:min-w-[300px] md:max-w-[640px] md:shrink-0"}`}
       style={{ background: "#080D18", borderLeft: "1px solid rgba(0,207,255,0.12)" }}
       role="region" aria-label="Browser preview"
     >

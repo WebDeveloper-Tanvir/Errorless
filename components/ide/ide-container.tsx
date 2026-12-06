@@ -306,7 +306,7 @@ export function IDEContainer() {
 
         {/* AI Chatbot panel */}
         {showChat && (
-          <div className="w-[340px] shrink-0 overflow-hidden">
+          <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[340px] overflow-hidden shadow-2xl md:static md:z-auto md:w-[340px] md:max-w-none md:shrink-0 md:shadow-none">
             <ErrorlessChatbotPanel
               getContext={assistantContext}
               getFileContent={getFileContent}
