@@ -67,12 +67,12 @@ export function Footer() {
               <h2 className="mb-4 text-xs font-semibold uppercase tracking-widest text-foreground/80">
                 {col.title}
               </h2>
-              <ul className="flex flex-col gap-2.5">
+              <ul className="flex flex-col gap-0.5 sm:gap-2.5">
                 {col.links.map((l) => (
                   <li key={l.label}>
                     <Link
                       href={l.href}
-                      className="text-sm text-muted-foreground transition-colors hover:text-foreground"
+                      className="inline-flex min-h-11 items-center text-sm text-muted-foreground transition-colors hover:text-foreground sm:min-h-0"
                     >
                       {l.label}
                     </Link>
