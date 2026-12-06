@@ -302,3 +302,22 @@ test("analytics: acquisition source uses UTM or referrer hostname only; Do Not T
   assert.equal(trackingDisabled({ doNotTrack: "0" }, true), true)
   assert.equal(trackingDisabled({ doNotTrack: null }, false), false)
 })
+
+// ── llms.txt ────────────────────────────────────────────────────────────────
+import { buildLlmsTxt } from "../lib/seo/llms.ts"
+import { SHOWCASE, showcasePath } from "../lib/growth/showcase.ts"
+
+test("llms.txt: llmstxt.org shape, lists every tool and example by absolute URL", () => {
+  const txt = buildLlmsTxt()
+  assert.match(txt, /^# Errorless\n\n> /)
+  assert.ok(txt.includes("## Main pages"))
+  for (const t of TOOL_PAGES) assert.ok(txt.includes(absoluteUrl(toolPath(t.slug))), t.slug)
+  for (const e of SHOWCASE) assert.ok(txt.includes(absoluteUrl(showcasePath(e.slug))), e.slug)
+})
+
+test("llms.txt: never links a private or API path and is served without a session", () => {
+  const txt = buildLlmsTxt()
+  for (const p of NOINDEX_PATHS) assert.ok(!txt.includes(`${SITE_URL}${p}`), `links ${p}`)
+  assert.ok(!txt.includes("/api/"))
+  assert.match(readFileSync(new URL("../middleware.ts", import.meta.url), "utf8"), /"\/llms\.txt"/)
+})
