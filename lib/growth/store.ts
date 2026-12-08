@@ -52,6 +52,9 @@ export interface GrowthStore {
   consumeCredit(userId: string): Promise<boolean>
 
   addFeedback(f: FeedbackRecord): Promise<void>
+
+  /** Counts one AI request for (user, day) if under max. used = the count after this request. */
+  useAiQuota(userId: string, day: string, max: number): Promise<{ ok: boolean; used: number }>
 }
 
 // ── memory ─────────────────────────────────────────────────────────────────
@@ -106,6 +109,14 @@ export class MemoryStore implements GrowthStore {
     return true
   }
   async addFeedback(f: FeedbackRecord) { this.feedback.push({ ...f }) }
+  usage = new Map<string, number>()
+  async useAiQuota(userId: string, day: string, max: number) {
+    const k = `${userId}|${day}`
+    const n = this.usage.get(k) ?? 0
+    if (n >= max) return { ok: false, used: n }
+    this.usage.set(k, n + 1)
+    return { ok: true, used: n + 1 }
+  }
 }
 
 // ── supabase (PostgREST over fetch) ────────────────────────────────────────
@@ -226,6 +237,12 @@ export class SupabaseStore implements GrowthStore {
   async consumeCredit(userId: string) {
     const res = await this.ok(await this.req("rpc/consume_credit", { method: "POST", body: JSON.stringify({ uid: userId }) }), "consumeCredit")
     return (await res.json()) === true
+  }
+
+  async useAiQuota(userId: string, day: string, max: number) {
+    const res = await this.ok(await this.req("rpc/use_ai_quota", { method: "POST", body: JSON.stringify({ uid: userId, d: day, max_per_day: max }) }), "useAiQuota")
+    const n = (await res.json()) as number
+    return n < 0 ? { ok: false, used: max } : { ok: true, used: n }
   }
 
   async addFeedback(f: FeedbackRecord) {

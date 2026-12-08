@@ -20,7 +20,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: "What is the difference between Basic and Premium?",
-    a: "Basic includes code generation and AI analysis, with memory that resets every 24 hours. Premium adds code optimization, permanent saved memory and priority AI processing.",
+    a: "Basic includes AI debugging, code generation and AI analysis, and keeps your last session in your browser for 24 hours. Premium adds code optimization and a higher daily AI limit, and keeps your last session in your browser with no time limit. Both plans have fair-use daily limits.",
   },
   {
     q: "How do I pay?",

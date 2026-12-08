@@ -1,35 +1,42 @@
 import { NextRequest, NextResponse } from "next/server"
-import { auth } from "@clerk/nextjs/server"
-import { getDevmodePlan } from "@/lib/devmode-plan"
+import { geminiText, stripCodeFence } from "@/lib/devmode/gemini"
+import { aiErrorResponse, aiModel, guardDevmode } from "@/lib/devmode/guard"
 
-const GEMINI_KEY = process.env.GEMINI_API_KEY || ""
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || "gemini-3.8-flash"}:generateContent?key=${GEMINI_KEY}`
+export const runtime = "nodejs"
+export const dynamic = "force-dynamic"
+export const maxDuration = 60
 
+const MAX_CODE = 8000
+const s = (v: unknown, max = 2000) => (typeof v === "string" ? v.slice(0, max) : "")
+
+/** POST /api/devmode/optimize — AI refactor (Premium). Body: { code, language, analysis? }. Returns { optimized }. */
 export async function POST(req: NextRequest) {
-  const { userId } = await auth()
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-  const plan = await getDevmodePlan(userId)
-  if (plan !== "premium") {
-    return NextResponse.json({ error: "This feature requires a Premium plan.", upgrade: true }, { status: 403 })
-  }
+  const body = (await req.json().catch(() => null)) as { code?: unknown; language?: unknown; analysis?: Record<string, unknown> } | null
+  const code = s(body?.code, 1_000_000)
+  const language = s(body?.language, 40)
+  if (!code.trim() || !language) return NextResponse.json({ error: "code and language are required" }, { status: 400 })
+  if (code.length > MAX_CODE) return NextResponse.json({ error: `Optimize works on files up to ${MAX_CODE} characters. Trim the file to the part you want improved.` }, { status: 413 })
+
+  const g = await guardDevmode("premium")
+  if (!g.ok) return g.res
+
+  const a = body?.analysis
+  const analysisContext = a
+    ? `\nPREVIOUS ANALYSIS FINDINGS:\n- Issues: ${s(a.issues) || "none"}\n- Performance: ${s(a.performance) || "none"}\n- Suggestions: ${s(a.suggestions) || "none"}`
+    : ""
 
   try {
-    const { code, language, analysis } = await req.json()
-
-    if (!code || !language) {
-      return NextResponse.json({ error: "code and language are required" }, { status: 400 })
-    }
-
-    const analysisContext = analysis
-      ? `\nPREVIOUS ANALYSIS FINDINGS:\n- Issues: ${analysis.issues || "none"}\n- Performance: ${analysis.performance || "none"}\n- Suggestions: ${analysis.suggestions || "none"}`
-      : ""
-
-    const prompt = `You are a world-class ${language} engineer. Optimize and refactor this code to be production-ready.
+    const text = await geminiText({
+      apiKey: g.apiKey,
+      ...aiModel(),
+      temperature: 0.15,
+      maxOutputTokens: 6000,
+      prompt: `You are a world-class ${language} engineer. Optimize and refactor this code to be production-ready.
 ${analysisContext}
 
 ORIGINAL CODE:
 \`\`\`${language}
-${code.slice(0, 8000)}
+${code}
 \`\`\`
 
 Produce an optimized version that:
@@ -40,39 +47,13 @@ Produce an optimized version that:
 5. Improves readability with clear naming and comments
 6. Adds type hints/annotations where applicable
 7. Removes dead code and redundancy
-8. Makes it production-grade
+8. Keeps the same behaviour unless it is a bug
 
 Return ONLY the optimized code — no markdown fences, no before/after comparison, no explanation.
-Start directly with the code.`
-
-    if (!GEMINI_KEY) {
-      return NextResponse.json({
-        optimized: `# Optimized version of your code\n# Add GEMINI_API_KEY to .env.local for real AI optimization\n\n${code}`,
-      })
-    }
-
-    const response = await fetch(GEMINI_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.15, maxOutputTokens: 6000 },
-      }),
+Start directly with the code.`,
     })
-
-    if (!response.ok) {
-      return NextResponse.json({ optimized: code, error: "Optimization service unavailable. Returning original code." })
-    }
-
-    const data = await response.json()
-    let optimized = data.candidates?.[0]?.content?.parts?.[0]?.text || code
-
-    // Strip any markdown fences the model might have added
-    optimized = optimized.replace(/^```[\w]*\n?/gm, "").replace(/```$/gm, "").trim()
-
-    return NextResponse.json({ optimized })
-  } catch (err) {
-    console.error("[DevMode] optimize error:", err)
-    return NextResponse.json({ error: "Optimization failed. Please try again." }, { status: 500 })
+    return NextResponse.json({ optimized: stripCodeFence(text) })
+  } catch (e) {
+    return aiErrorResponse(e, "Optimization")
   }
 }

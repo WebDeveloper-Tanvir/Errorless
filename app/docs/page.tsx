@@ -115,8 +115,9 @@ export default function DocsPage() {
                 <li><strong>Optimize</strong>: rewrite code for better performance (Premium).</li>
               </ul>
               <p>
-                Basic includes generate and analyze with 24-hour memory. Premium adds optimize, permanent memory and
-                priority processing. See <Link href="/pricing" className="text-brand underline-offset-4 hover:underline">pricing</Link>.
+                Basic includes AI debugging, generate and analyze, and keeps your last session in your browser for
+                24 hours. Premium adds optimize and a higher daily AI limit, and keeps the last session with no time
+                limit. Both plans have daily usage limits. See <Link href="/pricing" className="text-brand underline-offset-4 hover:underline">pricing</Link>.
               </p>
             </section>
 

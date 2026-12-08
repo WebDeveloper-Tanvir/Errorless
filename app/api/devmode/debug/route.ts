@@ -5,6 +5,7 @@ import { runDebug } from "@/lib/debug/engine"
 import { encodeSse } from "@/lib/debug/sse"
 import { getStore } from "@/lib/growth/store"
 import { LIMITS, type DebugRequest } from "@/lib/debug/types"
+import { checkAiLimits } from "@/lib/devmode/limits"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -56,6 +57,10 @@ export async function POST(req: NextRequest) {
       { status: 503 },
     )
   }
+
+  // Usage limits (per minute and per day) apply to every plan, after the cheaper checks above.
+  const limit = await checkAiLimits(userId, plan, store)
+  if (!limit.ok) return NextResponse.json({ error: limit.message, code: "limit" }, { status: limit.status })
 
   // Free accounts: take one credit now (atomic). Refunded below if no result is produced.
   let creditTaken = false

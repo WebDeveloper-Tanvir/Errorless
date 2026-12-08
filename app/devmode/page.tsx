@@ -17,28 +17,27 @@ type UploadedFile = { name: string; content: string; language: string }
 
 const PLANS = {
   basic: {
-    id: "basic", name: "Basic", price: "$2.5", priceINR: "₹209",
+    id: "basic", name: "Basic", price: "≈ US$2.5", priceINR: "₹209",
     amountPaise: 20900, color: "#00cfff",
     features: [
       { text: "Code Generation", ok: true },
       { text: "Code Analysis", ok: true },
       { text: "Code Optimization", ok: false },
-      { text: "24-hour memory only", ok: true, italic: true },
-      { text: "Permanent memory", ok: false },
+      { text: "Last session kept 24 hours (this browser)", ok: true, italic: true },
     ],
-    desc: "Generate & analyze code. Memory auto-resets every 24 hours.",
+    desc: "Generate & analyze code. Your last session stays in this browser for 24 hours.",
   },
   premium: {
-    id: "premium", name: "Premium", price: "$5", priceINR: "₹419",
+    id: "premium", name: "Premium", price: "≈ US$5", priceINR: "₹419",
     amountPaise: 41900, color: "#8b5cf6",
     features: [
       { text: "Code Generation", ok: true },
       { text: "Code Analysis", ok: true },
       { text: "Code Optimization", ok: true },
-      { text: "Permanent memory saved", ok: true },
-      { text: "Priority AI processing", ok: true },
+      { text: "Last session kept in this browser", ok: true },
+      { text: "Higher daily AI limit", ok: true },
     ],
-    desc: "Full access: generate, analyze, optimize + permanent memory.",
+    desc: "Full access: generate, analyze, optimize, with higher daily limits.",
   },
 }
 
@@ -295,7 +294,7 @@ export default function DevModePage() {
                     <p className="mt-1 text-sm text-muted-foreground">{pl.desc}</p>
                     <p className="mt-5 flex items-baseline gap-2">
                       <span className="text-4xl font-semibold tracking-tight">{pl.priceINR}</span>
-                      <span className="text-sm text-muted-foreground">/ 30 days · ≈ {pl.price}</span>
+                      <span className="text-sm text-muted-foreground">/ 30 days · {pl.price}</span>
                     </p>
                     <ul className="mt-6 flex-1 space-y-3 text-sm">
                       {pl.features.map((f) => (
@@ -471,7 +470,7 @@ export default function DevModePage() {
           <div className="flex items-center gap-3 rounded-xl border border-border bg-background p-3">
             <Brain className="size-5 text-violet-soft" aria-hidden />
             <div>
-              <p className="text-sm font-medium">Memory: {isPremium ? "Permanent" : "24 hours"}</p>
+              <p className="text-sm font-medium">Memory: {isPremium ? "Kept in this browser" : "24 hours, this browser"}</p>
               <p className="text-xs text-muted-foreground">{isPremium ? "Sessions are kept in this browser" : "Resets after 24 hours"}</p>
             </div>
           </div>

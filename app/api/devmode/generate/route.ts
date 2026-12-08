@@ -1,97 +1,43 @@
-/**
- * app/api/devmode/route.ts
- *
- * Next.js edge that proxies DevMode requests to your Python AI server.
- * 
- * Replace ERRORLESS_AI_URL with your Python server URL:
- *   - Local dev:    http://localhost:8000
- *   - Railway/Fly:  https://your-app.railway.app
- *   - Render:       https://your-app.onrender.com
- *
- * POST /api/devmode
- * Body: { mode, prompt?, code?, language, plan, context? }
- */
-
 import { NextRequest, NextResponse } from "next/server"
-import { auth } from "@clerk/nextjs/server"
-import { getDevmodePlan } from "@/lib/devmode-plan"
+import { geminiText, stripCodeFence } from "@/lib/devmode/gemini"
+import { aiErrorResponse, aiModel, guardDevmode } from "@/lib/devmode/guard"
 
-const AI_URL = process.env.ERRORLESS_AI_URL ?? "http://localhost:8000"
+export const runtime = "nodejs"
+export const dynamic = "force-dynamic"
+export const maxDuration = 60
 
-// Map DevMode UI modes → Python server endpoints
-const ENDPOINT: Record<string, string> = {
-  generate: "/generate",
-  analyze:  "/analyze",
-  optimize: "/optimize",
-  agent:    "/agent",        // emergent agent mode
-}
+const MAX_PROMPT = 4000
 
+/**
+ * POST /api/devmode/generate — code generation (Basic and Premium) with Gemini, the same AI the other
+ * Dev Mode tools use. It replaces the old proxy to a separate Python server (ERRORLESS_AI_URL), which
+ * was not part of this repository. Body: { prompt, language }. Returns { code }.
+ */
 export async function POST(req: NextRequest) {
-  // Auth check
-  const { userId } = await auth()
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-  const plan = await getDevmodePlan(userId)
-  if (plan === "none") {
-    return NextResponse.json({ error: "A Dev Mode plan is required.", upgrade: true }, { status: 402 })
-  }
+  const body = (await req.json().catch(() => null)) as { prompt?: unknown; language?: unknown } | null
+  const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : ""
+  const language = typeof body?.language === "string" && body.language.trim() ? body.language.trim().slice(0, 40) : "python"
+  if (!prompt) return NextResponse.json({ error: "Describe what the code should do." }, { status: 400 })
+  if (prompt.length > MAX_PROMPT) return NextResponse.json({ error: `Keep the request under ${MAX_PROMPT} characters.` }, { status: 413 })
 
-  const body = await req.json()
-  const { mode = "generate" } = body
-
-  // Plan gate: optimize & agent require premium
-  if ((mode === "optimize" || mode === "agent") && plan !== "premium") {
-    return NextResponse.json(
-      { error: "This feature requires a Premium plan.", upgrade: true },
-      { status: 403 }
-    )
-  }
-
-  const endpoint = ENDPOINT[mode]
-  if (!endpoint) {
-    return NextResponse.json({ error: `Unknown mode: ${mode}` }, { status: 400 })
-  }
+  const g = await guardDevmode("basic")
+  if (!g.ok) return g.res
 
   try {
-    const aiResp = await fetch(`${AI_URL}${endpoint}`, {
-      method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body:    JSON.stringify({ ...body, plan, userId }),
-      signal:  AbortSignal.timeout(90_000),  // 90s for agent mode
+    const text = await geminiText({
+      apiKey: g.apiKey,
+      ...aiModel(),
+      temperature: 0.2,
+      maxOutputTokens: 6000,
+      prompt: `You are a senior ${language} engineer. Write complete, working ${language} code for the request below.
+Follow ${language} conventions, handle errors, and add short comments where they help.
+Return ONLY the code: no markdown fences, no explanation before or after it.
+
+REQUEST:
+${prompt}`,
     })
-
-    const data = await aiResp.json()
-    return NextResponse.json(data, { status: aiResp.ok ? 200 : 502 })
-
-  } catch (err) {
-    console.error("[DevMode API]", err)
-    return NextResponse.json({ error: "AI server unavailable" }, { status: 503 })
+    return NextResponse.json({ code: stripCodeFence(text) })
+  } catch (e) {
+    return aiErrorResponse(e, "Generation")
   }
-}
-
-// SSE streaming proxy for /generate?stream=true
-export async function GET(req: NextRequest) {
-  const { userId } = await auth()
-  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-  if ((await getDevmodePlan(userId)) === "none") {
-    return NextResponse.json({ error: "A Dev Mode plan is required.", upgrade: true }, { status: 402 })
-  }
-
-  const { searchParams } = req.nextUrl
-  const prompt   = searchParams.get("prompt") ?? ""
-  const language = searchParams.get("language") ?? "python"
-  const context  = searchParams.get("context") ?? ""
-
-  const aiResp = await fetch(`${AI_URL}/generate/stream`, {
-    method:  "POST",
-    headers: { "Content-Type": "application/json" },
-    body:    JSON.stringify({ prompt, language, context, stream: true }),
-  })
-
-  return new NextResponse(aiResp.body, {
-    headers: {
-      "Content-Type":  "text/event-stream",
-      "Cache-Control": "no-cache",
-      "Connection":    "keep-alive",
-    },
-  })
 }

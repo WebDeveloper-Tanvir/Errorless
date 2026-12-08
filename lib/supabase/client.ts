@@ -1,8 +1,12 @@
 import { createBrowserClient } from "@supabase/ssr"
 
+/**
+ * Browser client for the Learn and quiz pages. Uses the public URL and anon key from the environment;
+ * there are no hard-coded fallbacks, so a missing variable fails clearly instead of hitting another project.
+ */
 export function createClient() {
-  return createBrowserClient(
-    process.env.SUPABASE_SUPABASE_NEXT_PUBLIC_SUPABASE_URL|| 'https://ynmnofpzebzpcterczvd.supabase.co'!,
-    process.env.SUPABASE_NEXT_PUBLIC_SUPABASE_ANON_KEY_ANON_KEY|| 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlubW5vZnB6ZWJ6cGN0ZXJjenZkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NNzAyMDQ5MzcsImV4cCI6MjA4NTc4MDkzN30.fx1c5iTyXrfbSO1OmjQ2viTUFrgLHs-URvx6TUuhUIQ'!,
-  )
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  if (!url || !key) throw new Error("NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY must be set.")
+  return createBrowserClient(url, key)
 }
