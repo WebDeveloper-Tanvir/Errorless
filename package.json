@@ -15,7 +15,6 @@
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "^0.4.2",
     "@clerk/nextjs": "^6.5.0",
-    "@convex-dev/auth": "^0.0.90",
     "@emotion/is-prop-valid": "latest",
     "@hookform/resolvers": "^3.10.0",
     "@mlc-ai/web-llm": "^0.2.89",
@@ -55,7 +54,6 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "1.0.4",
-    "convex": "^1.10.0",
     "date-fns": "4.1.0",
     "embla-carousel-react": "8.5.1",
     "framer-motion": "latest",
