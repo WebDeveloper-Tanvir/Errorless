@@ -16,6 +16,9 @@ const isPublicRoute = createRouteMatcher([
   "/sso-callback(.*)",
   "/pricing(.*)",
   "/docs(.*)",
+  "/terms",
+  "/privacy",
+  "/refund-policy",
   "/demo(.*)",
   "/tools(.*)",              // public SEO tool pages
   "/community(.*)",          // hand-written public examples

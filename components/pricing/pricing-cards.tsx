@@ -53,6 +53,10 @@ export function PricingCards() {
           )}
         </article>
       ))}
+      <p className="text-center text-xs text-muted-foreground md:col-span-3">
+        By paying you agree to the <Link href="/terms" className="text-brand underline-offset-4 hover:underline">Terms</Link> and{" "}
+        <Link href="/refund-policy" className="text-brand underline-offset-4 hover:underline">Refund Policy</Link>. Each payment buys 30 days; nothing renews automatically.
+      </p>
     </div>
   )
 }

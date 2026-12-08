@@ -18,6 +18,7 @@ export function getSitemapItems(): SitemapItem[] {
     { url: absoluteUrl("/docs"), lastModified: CONTENT_UPDATED, changeFrequency: "monthly", priority: 0.6 },
     { url: absoluteUrl("/demo"), lastModified: CONTENT_UPDATED, changeFrequency: "monthly", priority: 0.5 },
     { url: absoluteUrl("/community"), lastModified: CONTENT_UPDATED, changeFrequency: "monthly", priority: 0.7 },
+    ...["/terms", "/privacy", "/refund-policy"].map((p) => ({ url: absoluteUrl(p), lastModified: CONTENT_UPDATED, changeFrequency: "yearly" as const, priority: 0.2 })),
   ]
   const tools: SitemapItem[] = TOOL_PAGES.map((t) => ({
     url: absoluteUrl(toolPath(t.slug)),

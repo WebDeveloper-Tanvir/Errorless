@@ -2,9 +2,9 @@ import Link from "next/link"
 import { Github } from "lucide-react"
 import { Logo } from "@/components/logo"
 import { TOOL_PAGES, toolPath } from "@/lib/seo/tools"
+import { LEGAL_LINKS } from "@/lib/legal/content"
 
-// Only routes that exist today. Add legal/social links here once those pages
-// or profiles exist, rather than shipping placeholder "#" links.
+// Only routes that exist today; no placeholder "#" links.
 const COLUMNS = [
   {
     title: "Product",
@@ -37,6 +37,7 @@ const COLUMNS = [
     links: [
       { label: "Documentation", href: "/docs" },
       { label: "FAQ", href: "/#faq" },
+      ...LEGAL_LINKS,
     ],
   },
 ] as const

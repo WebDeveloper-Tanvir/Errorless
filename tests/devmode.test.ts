@@ -77,3 +77,16 @@ test("pricing: plan lists claim only features that exist", () => {
   assert.ok(!text.includes("priority"))
   assert.ok(PLANS.filter((p) => p.id !== "free").every((p) => p.price.startsWith("₹")))
 })
+
+import { LEGAL_LINKS, PRIVACY_POLICY, REFUND_POLICY, TERMS } from "../lib/legal/content.ts"
+import { BILLING_PLANS, formatINR } from "../lib/billing/plans.ts"
+import { readFileSync } from "node:fs"
+
+test("legal: pages state the real prices and limits, and are public", () => {
+  const refund = JSON.stringify(REFUND_POLICY)
+  assert.ok(refund.includes(formatINR(BILLING_PLANS.basic.amountPaise)) && refund.includes(formatINR(BILLING_PLANS.premium.amountPaise)))
+  assert.ok(refund.includes(`${DEFAULT_DAILY.basic} a day on Basic`))
+  assert.ok(JSON.stringify(TERMS).includes("18 or over") && JSON.stringify(PRIVACY_POLICY).includes("18 or over"))
+  const mw = readFileSync(new URL("../middleware.ts", import.meta.url), "utf8")
+  for (const l of LEGAL_LINKS) assert.ok(mw.includes(`"${l.href}"`), `${l.href} must be a public route`)
+})

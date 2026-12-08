@@ -311,7 +311,7 @@ export default function DevModePage() {
                 )
               })}
             </div>
-            <p className="mt-6 flex items-center justify-center gap-2 text-center text-xs text-muted-foreground"><ShieldCheck className="size-3.5" aria-hidden /> Secure checkout by Razorpay. We never see your card or UPI details. Each payment buys 30 days; nothing renews automatically.</p>
+            <p className="mt-6 flex items-center justify-center gap-2 text-center text-xs text-muted-foreground"><ShieldCheck className="size-3.5" aria-hidden /> Secure checkout by Razorpay. We never see your card or UPI details. Each payment buys 30 days; nothing renews automatically. <Link href="/refund-policy" className="text-brand underline-offset-4 hover:underline">Refund Policy</Link></p>
 
             <p className="mt-10 text-center text-sm">
               {plan === "basic" ? (
